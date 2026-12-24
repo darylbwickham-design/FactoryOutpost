@@ -1,0 +1,1 @@
+Original recovered texture and geometry inputs. Extract all numbered archives into the same empty directory. Each archive stands alone. See manifest.json for per-file SHA-256 checksums. Includes legacy authoring inputs where available. The editable Unreal packages used by the release are in the Plugin directory.

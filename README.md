@@ -43,6 +43,8 @@ The [plugin directory](Plugin/FactoryOutpost) contains the release source, descr
 
 Run `python restore_lance.py` before packaging. It checks the split payload and restores Content/Lance.bin.
 
+[Original art and audio inputs](ArtSource) for this module are stored separately from the editable plugin.
+
 ## Support
 
 [Report an issue](https://github.com/darylbwickham-design/FactoryOutpost/issues/new) with the game build, plugin versions, renderer, reproduction steps and relevant log lines. Remove personal paths and account details.
