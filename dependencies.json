@@ -1,0 +1,12 @@
+[
+  {
+    "Name": "SML",
+    "Enabled": true,
+    "SemVersion": "^3.12.1"
+  },
+  {
+    "Name": "FactoryParts",
+    "Enabled": true,
+    "SemVersion": "^0.4.1"
+  }
+]
