@@ -37,6 +37,12 @@ Use open ground with room for the full deck. Supports adjust to sand and rock, b
 
 [Build timeline and source checksums](HISTORY.md)
 
+## Source and artwork
+
+The [plugin directory](Plugin/FactoryOutpost) contains the release source, descriptor and editable Unreal packages. [Tools](Tools) contains authoring or build helpers. The original scripts assume the development workspace layout and local SDK paths. Supply your own matching Satisfactory SDK, SML and dependencies. Do not install this checkout as a Steam build. Use the release ZIP for play.
+
+Run `python restore_lance.py` before packaging. It checks the split payload and restores Content/Lance.bin.
+
 ## Support
 
 [Report an issue](https://github.com/darylbwickham-design/FactoryOutpost/issues/new) with the game build, plugin versions, renderer, reproduction steps and relevant log lines. Remove personal paths and account details.

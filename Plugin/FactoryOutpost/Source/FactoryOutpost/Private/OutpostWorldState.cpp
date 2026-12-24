@@ -1,0 +1,842 @@
+#include "OutpostWorldState.h"
+#include "FactorySettings.h"
+#include "OutpostDelivery.h"
+#include "OutpostCampaignSite.h"
+#include "OutpostProfileLibrary.h"
+#include "OutpostCarrierComponent.h"
+#include "OutpostCampaignFoundation.h"
+#include "OutpostDisplay.h"
+#include "Subsystem/SubsystemActorManager.h"
+#include "Buildables/FGBuildableTradingPost.h"
+#include "Buildables/FGBuildableSpaceElevator.h"
+#include "Buildables/FGBuildableStorage.h"
+#include "FGInventoryComponent.h"
+#include "FGGamePhaseManager.h"
+#include "FGGamePhase.h"
+#include "EngineUtils.h"
+#include "Net/UnrealNetwork.h"
+#include "TimerManager.h"
+#include "GameFramework/GameStateBase.h"
+#include "Misc/PackageName.h"
+
+static float OutpostServerSeconds(UWorld* World)
+{
+    const auto* State=World->GetGameState();
+    return State?State->GetServerWorldTimeSeconds():World->GetTimeSeconds();
+}
+static int32 OutpostNativeVisualStage(UFGGamePhase* Phase)
+{
+    static const int32 Stages[]={1,3,5,6,7,8,8,8};
+    for (int32 I=0;I<UE_ARRAY_COUNT(Stages);++I)
+        if (GetPathNameSafe(Phase)==FString::Printf(TEXT("/Game/FactoryGame/GamePhases/GP_Project_Assembly_Phase_%d.GP_Project_Assembly_Phase_%d"),I,I)) return Stages[I];
+    return INDEX_NONE;
+}
+
+void FOutpostProfileSelection::Capture(FName Provider, const UOutpostProfile& Profile)
+{
+    ProfileId = Profile.Id; ProviderId = Provider; ApiVersion = Profile.ApiVersion;
+    DefinitionVersion = Profile.DefinitionVersion; RequiredProviders = Profile.RequiredProviders;
+    Features = Profile.Features; Inputs = Profile.Inputs; Pads=Profile.Pads; ConstructionBills=Profile.ConstructionBills; LinkedStorageRange = Profile.LinkedStorageRange;
+    Tiers = Profile.Tiers; Orders = Profile.Orders; NativeBills = Profile.NativeBills;
+}
+
+UOutpostProfile* FOutpostProfileSelection::Materialize(UObject* Outer) const
+{
+    auto* Profile = NewObject<UOutpostProfile>(Outer);
+    Profile->Id = ProfileId; Profile->ApiVersion = ApiVersion; Profile->DefinitionVersion = DefinitionVersion;
+    Profile->RequiredProviders = RequiredProviders; Profile->Features = Features; Profile->Inputs = Inputs; Profile->Pads=Pads; Profile->ConstructionBills=ConstructionBills;
+    Profile->LinkedStorageRange = LinkedStorageRange; Profile->Tiers = Tiers; Profile->Orders = Orders; Profile->NativeBills = NativeBills;
+    return Profile;
+}
+
+AOutpostWorldState::AOutpostWorldState()
+{
+    ReplicationPolicy = ESubsystemReplicationPolicy::SpawnOnServer_Replicate;
+    bAlwaysRelevant = true;
+    PrimaryActorTick.bCanEverTick = false;
+}
+
+AOutpostWorldState* AOutpostWorldState::Get(const UObject* WorldContext)
+{
+    auto* World = WorldContext ? WorldContext->GetWorld() : nullptr;
+    auto* Manager = World ? World->GetSubsystem<USubsystemActorManager>() : nullptr;
+    return Manager ? Manager->GetSubsystemActor<AOutpostWorldState>() : nullptr;
+}
+
+void AOutpostWorldState::Init()
+{
+    Super::Init();
+    TArray<FString> Errors;
+    if (HasAuthority())
+    {
+        RegisterProvider(TEXT("factoryoutpost"), 1, Errors);
+        RegisterProfile(TEXT("factoryoutpost"), UOutpostProfileLibrary::MakeVanillaProfile(this), Errors);
+    }
+    EffectiveBuildingProfile = BuildingSelection.Materialize(this);
+}
+
+void AOutpostWorldState::BeginPlay()
+{
+    Super::BeginPlay();
+    if (!SupportsWorldPlan())
+    {
+        UE_LOG(LogTemp, Error, TEXT("Factory Outpost requires the saved world plan or a fresh compatible save."));
+        return;
+    }
+    FString SavedError;
+    if (HasAuthority() && !ValidateSavedSites(!BoundPlan.IsBound(), SavedError))
+    {
+        UE_LOG(LogTemp, Error, TEXT("%s"), *SavedError);
+        return;
+    }
+    if (HasAuthority()) BoundPlan=GetWorld()->GetSubsystem<UFactoryWorldPlan>()->GetPlan()->Stamp;
+    if (const FName Provider=UOutpostCampaignSite::GetRecipeProvider(this); !Provider.IsNone())
+    {
+        if (HasAuthority())
+        {
+            TArray<FString> Errors;
+            auto* Profile=UOutpostCampaignSite::MakeCampaignBuildingProfile(this);
+            Profile->Id=FName(*(Provider.ToString()+TEXT(".campaign")));
+            if (RegisterProvider(Provider,1,Errors) && RegisterProfile(Provider,Profile,Errors))
+            {
+                BuildingSelection.Capture(Provider,*Profile);
+                EffectiveBuildingProfile=BuildingSelection.Materialize(this);
+            }
+            RefreshCombinedSites();
+            GetWorld()->GetTimerManager().SetTimer(RefreshTimer, this, &AOutpostWorldState::RefreshCombinedSites, .5f, true);
+        }
+        return;
+    }
+    // Saved fields have been restored by this point. Rebuild the read-only resolved view.
+    EffectiveBuildingProfile = BuildingSelection.Materialize(this);
+    if (HasAuthority())
+    {
+        const float Now=OutpostServerSeconds(GetWorld());
+        for (auto& Site:Sites) Site.Visual.StartServerSeconds=Now-Site.Visual.SavedElapsed;
+        GetWorld()->GetTimerManager().SetTimer(RefreshTimer, this, &AOutpostWorldState::Refresh, .5f, true);
+    }
+}
+
+bool AOutpostWorldState::SupportsWorldPlan() const
+{
+    const auto* Coordinator=GetWorld()?GetWorld()->GetSubsystem<UFactoryWorldPlan>():nullptr;
+    const auto* Plan=Coordinator?Coordinator->GetPlan():nullptr;
+    return Plan&&Coordinator->HasApplied()&&(!BoundPlan.IsBound()||BoundPlan.Matches(Plan->Stamp));
+}
+
+bool AOutpostWorldState::ValidateSavedSites(bool bAllowLegacy, FString& Error) const
+{
+    if (SaveSchema != 1)
+    {
+        Error = TEXT("Outpost site schema is unsupported. Open the save in its matching release.");
+        return false;
+    }
+    const int32 LastMotion = UOutpostLayoutLibrary::GetMotionStageCount();
+    const auto ValidMotion = [LastMotion](int32 Motion) { return Motion >= 1 && Motion <= LastMotion; };
+    if (PendingRiftMovements.ContainsByPredicate([&](int32 Motion) { return !ValidMotion(Motion); }))
+    {
+        Error = TEXT("A saved movement refers to an unavailable Rift clip.");
+        return false;
+    }
+    TSet<FGuid> SiteIds, OccupiedIds;
+    TSet<FSoftObjectPath> OccupiedActors;
+    const auto Pads = UOutpostLayoutLibrary::GetEquipmentAnchors();
+    const auto ValidBinding = [&](const FFactoryActorBinding& Identity, const AActor* Actor)
+    {
+        if (!Identity.IsBound()) return !Actor || (bAllowLegacy && Actor->GetWorld() == GetWorld());
+        return Identity.ActorPath.IsValid() && Identity.ActorClass.IsValid() &&
+            (!Actor || Identity.Matches(Actor, GetWorld()));
+    };
+    for (const auto& Site : Sites)
+    {
+        if (!Site.Id.IsValid() || SiteIds.Contains(Site.Id) ||
+            !ValidBinding(Site.HubIdentity, Site.Hub.Get()) || !ValidBinding(Site.RiftIdentity, Site.Rift.Get()) ||
+            !ValidBinding(Site.FoundationIdentity, Site.Foundation.Get()) ||
+            !ValidBinding(Site.StorageIdentity, Site.LinkedStorage.Get()))
+        {
+            Error = TEXT("A saved Outpost site has a missing, duplicate or mismatched building or storage identity.");
+            return false;
+        }
+        SiteIds.Add(Site.Id);
+        if (Site.Visual.FromStage < 0 || Site.Visual.ToStage < 0 ||
+            Site.Visual.FromStage > LastMotion || Site.Visual.ToStage > LastMotion ||
+            !FMath::IsFinite(Site.Visual.SavedElapsed) || Site.Visual.SavedElapsed < 0.f ||
+            Site.Visual.RequestedMovements.ContainsByPredicate([&](int32 Motion) { return !ValidMotion(Motion); }))
+        {
+            Error = TEXT("A saved Outpost site has invalid pending motion.");
+            return false;
+        }
+        TSet<FName> Seats;
+        for (const auto& Socket : Site.Sockets)
+        {
+            const FSoftObjectPath Path = Socket.Identity.IsBound() ? Socket.Identity.ActorPath : FSoftObjectPath(Socket.Occupant.Get());
+            if (Socket.ProviderId.IsNone() || Seats.Contains(Socket.SocketId) || Path.IsNull() ||
+                !Pads.ContainsByPredicate([&](const auto& Pad) { return Pad.Id == Socket.SocketId; }) ||
+                !ValidBinding(Socket.Identity, Socket.Occupant.Get()) || OccupiedActors.Contains(Path) ||
+                (Socket.Identity.IsBound() && OccupiedIds.Contains(Socket.Identity.Id)))
+            {
+                Error = FString::Printf(TEXT("Saved pad %s has an invalid or repeated occupant."), *Socket.SocketId.ToString());
+                return false;
+            }
+            Seats.Add(Socket.SocketId);
+            OccupiedActors.Add(Path);
+            if (Socket.Identity.IsBound()) OccupiedIds.Add(Socket.Identity.Id);
+        }
+    }
+    return true;
+}
+
+void AOutpostWorldState::EndPlay(const EEndPlayReason::Type Reason)
+{
+    RestoreSchematicTiers();
+    RestoreNativeBills();
+    RestoreConstructionBills();
+    if (GetWorld())
+    {
+        GetWorld()->GetTimerManager().ClearTimer(RefreshTimer);
+        if (auto* Phases = AFGGamePhaseManager::Get(GetWorld()))
+            Phases->mOnCurrentGamePhaseUpdated.RemoveDynamic(this, &AOutpostWorldState::NativePhaseChanged);
+    }
+    Super::EndPlay(Reason);
+}
+
+void AOutpostWorldState::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
+{
+    Super::GetLifetimeReplicatedProps(OutLifetimeProps);
+    DOREPLIFETIME(AOutpostWorldState, SaveSchema);
+    DOREPLIFETIME(AOutpostWorldState, BoundPlan);
+    DOREPLIFETIME(AOutpostWorldState, BuildingSelection);
+    DOREPLIFETIME(AOutpostWorldState, ProgressionSelection);
+    DOREPLIFETIME(AOutpostWorldState, Sites);
+    DOREPLIFETIME(AOutpostWorldState, AdoptedBuildings);
+    DOREPLIFETIME(AOutpostWorldState, CommitSerial);
+    DOREPLIFETIME(AOutpostWorldState, CompletedOrders);
+    DOREPLIFETIME(AOutpostWorldState, CustomVisualStage);
+}
+
+void AOutpostWorldState::GatherDependencies_Implementation(TArray<UObject*>& Out)
+{
+    for (const auto& Building:AdoptedBuildings)
+        if (IsValid(Building)) Out.AddUnique(Building.Get());
+    for (const auto& Site : Sites)
+    {
+        if (Site.Hub) Out.Add(Site.Hub);
+        if (Site.Rift) Out.Add(Site.Rift);
+        if (Site.Foundation) Out.Add(Site.Foundation);
+        if (Site.LinkedStorage) Out.Add(Site.LinkedStorage);
+        for (const auto& Socket : Site.Sockets) if (Socket.Occupant) Out.Add(Socket.Occupant);
+    }
+}
+
+void AOutpostWorldState::PreSaveGame_Implementation(int32 SaveVersion,int32 GameVersion)
+{
+    const float Now=OutpostServerSeconds(GetWorld());
+    for (auto& Site:Sites)
+        if (Site.bRiftLoaded) Site.Visual.SavedElapsed=FMath::Clamp(Now-Site.Visual.StartServerSeconds,0.f,
+            FMath::Max(0.f,AOutpostDisplay::StageEnd(Site.Visual.ToStage)-AOutpostDisplay::StageEnd(Site.Visual.FromStage)));
+}
+
+namespace
+{
+template <class T>
+bool ReconcileActor(FFactoryActorBinding& Binding, TObjectPtr<T>& Reference, UWorld* World)
+{
+    if (!Binding.IsBound() && IsValid(Reference)) Binding.Bind(Reference.Get(), World);
+    Reference = Cast<T>(Binding.Resolve(World, Reference.Get()));
+    if (const auto* Buildable = Cast<AFGBuildable>(Reference.Get()); Buildable && Buildable->GetIsDismantled())
+    {
+        Reference = nullptr;
+        Binding = {};
+        return true;
+    }
+    return false;
+}
+}
+
+void AOutpostWorldState::ReconcileSiteActors(FOutpostSiteState& Site)
+{
+    ReconcileActor(Site.HubIdentity, Site.Hub, GetWorld());
+    ReconcileActor(Site.FoundationIdentity, Site.Foundation, GetWorld());
+    ReconcileActor(Site.StorageIdentity, Site.LinkedStorage, GetWorld());
+    for (int32 Index = Site.Sockets.Num() - 1; Index >= 0; --Index)
+    {
+        auto& Socket = Site.Sockets[Index];
+        if (ReconcileActor(Socket.Identity, Socket.Occupant, GetWorld())) Site.Sockets.RemoveAt(Index);
+    }
+}
+
+bool AOutpostWorldState::RegisterProvider(FName ProviderId, int32 ApiVersion, TArray<FString>& Errors)
+{
+    Errors.Reset();
+    if (!HasAuthority()) Errors.Add(TEXT("Provider registration requires the server."));
+    if (ProviderId.IsNone() || ApiVersion != 1) Errors.Add(TEXT("Provider needs a stable ID and supported API version."));
+    if (const auto* Existing = ProviderVersions.Find(ProviderId))
+        if (*Existing != ApiVersion) Errors.Add(TEXT("Conflicting provider version: ") + ProviderId.ToString());
+    if (!Errors.IsEmpty()) return false;
+    ProviderVersions.Add(ProviderId, ApiVersion);
+    return true;
+}
+
+bool AOutpostWorldState::RegisterProfile(FName ProviderId, const UOutpostProfile* Profile, TArray<FString>& Errors)
+{
+    Errors.Reset();
+    if (!HasAuthority()) Errors.Add(TEXT("Profile registration requires the server."));
+    if (!ProviderVersions.Contains(ProviderId)) Errors.Add(TEXT("Register the owning provider first."));
+    TArray<FString> DefinitionErrors;
+    if (!Profile || !Profile->Validate(DefinitionErrors))
+    {
+        Errors.Append(DefinitionErrors);
+        if (!Profile) Errors.Add(TEXT("Profile is missing."));
+    }
+    if (!Errors.IsEmpty()) return false;
+    const FString Prefix = ProviderId.ToString() + TEXT(".");
+    if (!Profile->Id.ToString().StartsWith(Prefix, ESearchCase::IgnoreCase))
+        Errors.Add(TEXT("Profile ID must use the owning provider's namespace."));
+    if (const FName* RegisteredOwner = ProfileOwners.Find(Profile->Id))
+    {
+        if (*RegisteredOwner != ProviderId) Errors.Add(TEXT("Profile ID is already owned by ") + RegisteredOwner->ToString());
+        else
+        {
+            // Duplicate registration of the same definition is harmless; differing definitions conflict.
+            const UOutpostProfile* Existing = Profiles.FindChecked(Profile->Id);
+            FOutpostProfileSelection Previous, Incoming;
+            Previous.Capture(ProviderId, *Existing);
+            Incoming.Capture(ProviderId, *Profile);
+            if (!FOutpostProfileSelection::StaticStruct()->CompareScriptStruct(&Previous, &Incoming, PPF_None))
+                Errors.Add(TEXT("Profile ID has a different registered definition: ") + Profile->Id.ToString());
+            if (Errors.IsEmpty()) return true;
+        }
+    }
+    if (!Errors.IsEmpty()) return false;
+    Profiles.Add(Profile->Id, DuplicateObject<UOutpostProfile>(Profile, this));
+    ProfileOwners.Add(Profile->Id, ProviderId);
+    return true;
+}
+
+TArray<FName> AOutpostWorldState::GetRegisteredProfiles() const
+{
+    TArray<FName> Ids;
+    Profiles.GetKeys(Ids);
+    Ids.Sort(FNameLexicalLess());
+    return Ids;
+}
+
+const UOutpostProfile* AOutpostWorldState::FindRegisteredProfile(FName Id) const
+{
+    const auto* Profile = Profiles.Find(Id);
+    return Profile ? Profile->Get() : nullptr;
+}
+
+const UOutpostProfile* AOutpostWorldState::GetBuildingProfile() const
+{
+    return SaveSchema == 1 ? EffectiveBuildingProfile.Get() : nullptr;
+}
+
+bool AOutpostWorldState::ApplyBuildingProfile(FName ProfileId, TArray<FString>& Errors)
+{
+    const auto* Entry = Profiles.Find(ProfileId);
+    if (!Entry) { Errors = {TEXT("Unknown profile: ") + ProfileId.ToString()}; return false; }
+    return SetBuildingRules(Entry->Get(), ProfileOwners.FindChecked(ProfileId), Errors, false);
+}
+
+bool AOutpostWorldState::SetLinkedStorageRange(float Centimetres, TArray<FString>& Errors, bool bPreview)
+{
+    auto* Draft = BuildingSelection.Materialize(this);
+    if (!Draft) return false;
+    Draft->LinkedStorageRange = Centimetres;
+    return SetBuildingRules(Draft, BuildingSelection.ProviderId, Errors, bPreview);
+}
+
+bool AOutpostWorldState::SetBuildingRules(const UOutpostProfile* Profile, FName OwningProvider,
+    TArray<FString>& Errors, bool bPreview, bool bNotify)
+{
+    if (UOutpostCampaignSite::HasRecipeProvider(this))
+    {
+        Errors={TEXT("The active campaign owns the building rules.")};
+        return false;
+    }
+    Errors.Reset();
+    if (!HasAuthority() || SaveSchema != 1 || ApplyingRules)
+    { Errors.Add(TEXT("World settings cannot be changed in the current state.")); return false; }
+    if (!Profile->Validate(Errors) || !ValidateConstructionBills(*Profile,Errors)) return false;
+    if (!Profile->IsFeatureEnabled(EOutpostFeature::ManualDelivery)
+        && ProgressionSelection.Orders.ContainsByPredicate([this](const FOutpostOrder& Order)
+            { return !CompletedOrders.Contains(Order.Id); }))
+        Errors.Add(TEXT("Manual delivery is required by unfinished custom shipments."));
+    for (FName Provider : Profile->RequiredProviders)
+        if (!ProviderVersions.Contains(Provider)) Errors.Add(TEXT("Missing required provider: ") + Provider.ToString());
+    for (const auto& Site : Sites)
+        if (IsValid(Site.LinkedStorage) && Profile->IsFeatureEnabled(EOutpostFeature::LinkedStorage))
+        {
+            const auto* Carrier = IsValid(Site.Rift) ? Site.Rift->FindComponentByClass<UOutpostCarrierComponent>() : nullptr;
+            if (Carrier && FVector::Dist(Site.LinkedStorage->GetActorLocation(),
+                Carrier->GetDeckFrame().TransformPosition(FVector(0,0,-55.))) >= Profile->LinkedStorageRange)
+                Errors.Add(TEXT("Unlink the container before reducing its supported range."));
+        }
+    for (const auto& Site:Sites)
+        for (const auto& Socket:Site.Sockets)
+            if ((Socket.Identity.IsBound() && !IsValid(Socket.Occupant) && !Profile->IsPadEnabled(Socket.SocketId)) ||
+                (IsValid(Socket.Occupant) && !Profile->AcceptsPadOccupant(Socket.SocketId,Socket.Occupant)))
+                Errors.Add(FString::Printf(TEXT("Remove the occupant from %s before changing its pad rules."),*Socket.SocketId.ToString()));
+    for (TActorIterator<AActor> It(GetWorld()); It; ++It)
+        if (auto* Carrier = It->FindComponentByClass<UOutpostCarrierComponent>())
+        {
+            TArray<FString> BuildingErrors;
+            Carrier->CanApplyProfile(Profile, BuildingErrors);
+            Errors.Append(BuildingErrors);
+        }
+    if (!Errors.IsEmpty()) return false;
+    if (bPreview) return true;
+    TGuardValue<bool> Guard(ApplyingRules, true);
+    FOutpostProfileSelection Selection;
+    Selection.Capture(OwningProvider, *Profile);
+    StoreBuildingSelection(Selection);
+    if (bNotify) NotifySettingsCommitted();
+    return true;
+}
+
+void AOutpostWorldState::StoreBuildingSelection(const FOutpostProfileSelection& Selection)
+{
+    BuildingSelection = Selection;
+    EffectiveBuildingProfile = BuildingSelection.Materialize(this);
+    UpdateConstructionBills();
+    for (TActorIterator<AActor> It(GetWorld()); It; ++It)
+        if (auto* Carrier = It->FindComponentByClass<UOutpostCarrierComponent>())
+            Carrier->RefreshFromSettings();
+}
+
+void AOutpostWorldState::NotifySettingsCommitted()
+{
+    ForceNetUpdate();
+    OnSettingsChanged.Broadcast();
+}
+
+void AOutpostWorldState::RulesReplicated()
+{
+    EffectiveBuildingProfile = BuildingSelection.Materialize(this);
+    UpdateConstructionBills();
+    for (TActorIterator<AFGBuildableSpaceElevator> It(GetWorld()); It; ++It)
+        if (auto* Carrier = It->FindComponentByClass<UOutpostCarrierComponent>()) Carrier->RefreshFromSettings();
+    UpdateSchematicTiers();
+    UpdateNativeBills();
+    OnSettingsChanged.Broadcast();
+}
+
+FOutpostSiteState& AOutpostWorldState::FindOrCreateCarrierSite(AFGBuildableTradingPost* Hub, AFGBuildableSpaceElevator* Rift)
+{
+    if (auto* Existing = Sites.FindByPredicate([&](const auto& Site)
+        { return (Hub && Site.Hub == Hub) || (Rift && Site.Rift == Rift); }))
+        return *Existing;
+    auto* Site = Sites.FindByPredicate([&](const auto& Candidate)
+    {
+        return Candidate.HubSite == (Hub != nullptr) && !Candidate.FoundationIdentity.IsBound() &&
+            !Candidate.HubIdentity.IsBound() && !Candidate.RiftIdentity.IsBound() && !Candidate.StorageIdentity.IsBound() &&
+            !Candidate.Foundation && !IsValid(Candidate.Hub) && !IsValid(Candidate.Rift) && Candidate.Sockets.IsEmpty();
+    });
+    if (!Site)
+    {
+        Site = &Sites.AddDefaulted_GetRef();
+        Site->Id = FGuid::NewGuid();
+        Site->HubSite = Hub != nullptr;
+    }
+    Site->Hub = Hub;
+    Site->Rift = Rift;
+    Site->HubIdentity.Bind(Hub, GetWorld());
+    Site->RiftIdentity.Bind(Rift, GetWorld());
+    return *Site;
+}
+
+void AOutpostWorldState::BeginRiftDeployment(AFGBuildableSpaceElevator* Rift)
+{
+    if (!HasAuthority() || SaveSchema != 1 || !IsValid(Rift) || FindRiftVisual(Rift)) return;
+    auto& Site = FindOrCreateCarrierSite(nullptr, Rift);
+    Site.bRiftLoaded = true;
+    Site.Visual = {};
+    Site.Visual.ToStage = 1;
+    // Give the carrier's half-second refresh a chance to present frame zero.
+    Site.Visual.StartServerSeconds = OutpostServerSeconds(GetWorld()) + 1.f;
+    ++Site.Visual.Serial;
+    ForceNetUpdate();
+}
+
+const FOutpostVisualState* AOutpostWorldState::FindRiftVisual(const AFGBuildableSpaceElevator* Rift) const
+{
+    const auto* Site = Sites.FindByPredicate([Rift](const auto& Candidate) { return Candidate.Rift == Rift; });
+    return Site ? &Site->Visual : nullptr;
+}
+
+void AOutpostWorldState::Refresh()
+{
+    if (SaveSchema != 1) return; // Preserve unknown save formats without applying a fallback.
+    AdoptedBuildings.RemoveAll([](const auto& Building){return !IsValid(Building) || Building->GetIsDismantled();});
+    RestoreAdoptedBuildings();
+    if (!PhaseDelegateBound)
+        if (auto* Phases = AFGGamePhaseManager::Get(GetWorld()))
+        {
+            UpdateSchematicTiers();
+            UpdateNativeBills();
+            UpdateConstructionBills();
+            LastNativePhase = Phases->GetCurrentGamePhase();
+            Phases->mOnCurrentGamePhaseUpdated.AddUniqueDynamic(this, &AOutpostWorldState::NativePhaseChanged);
+            PhaseDelegateBound = true;
+        }
+    for (auto& Site:Sites)
+    {
+        ReconcileSiteActors(Site);
+        if (IsValid(Site.Hub)) Site.HubSite=true;
+        const auto* Carrier = IsValid(Site.Rift) ? Site.Rift->FindComponentByClass<UOutpostCarrierComponent>() : nullptr;
+        const bool Removed = (Carrier && Carrier->IsBeingRemoved()) || ReconcileActor(Site.RiftIdentity, Site.Rift, GetWorld());
+        const float Now = OutpostServerSeconds(GetWorld());
+        if (Removed)
+        {
+            if (Site.Visual.PlayingRequestedMovement)
+                PendingRiftMovements.Add(Site.Visual.ToStage);
+            PendingRiftMovements.Append(MoveTemp(Site.Visual.RequestedMovements));
+            Site.Visual.RequestedMovements.Reset();
+            Site.Visual.PlayingRequestedMovement=false;
+            Site.Rift = nullptr;
+            Site.LinkedStorage = nullptr;
+            Site.RiftIdentity = {};
+            Site.StorageIdentity = {};
+            Site.bRiftLoaded = false;
+        }
+        else if (IsValid(Site.Rift) != Site.bRiftLoaded)
+        {
+            if (Site.bRiftLoaded)
+                Site.Visual.SavedElapsed = FMath::Clamp(Now - Site.Visual.StartServerSeconds, 0.f,
+                    FMath::Max(0.f, AOutpostDisplay::StageEnd(Site.Visual.ToStage) - AOutpostDisplay::StageEnd(Site.Visual.FromStage)));
+            else Site.Visual.StartServerSeconds = Now - Site.Visual.SavedElapsed;
+            Site.bRiftLoaded = IsValid(Site.Rift);
+        }
+    }
+    for (TActorIterator<AFGBuildable> It(GetWorld()); It; ++It)
+    {
+        const auto* Carrier = It->FindComponentByClass<UOutpostCarrierComponent>();
+        if (!Carrier || Carrier->IsBeingRemoved() || It->GetIsDismantled()) continue;
+        auto* Hub = Cast<AFGBuildableTradingPost>(*It);
+        auto* Rift = Cast<AFGBuildableSpaceElevator>(*It);
+        if (!Hub && !Rift) continue;
+        FindOrCreateCarrierSite(Hub, Rift);
+    }
+    RefreshCombinedSites();
+    for (auto& Site : Sites)
+    {
+        if (Site.RiftIdentity.IsBound() && !IsValid(Site.Rift)) continue;
+        CollectLinkedDelivery(Site);
+        const float Now=OutpostServerSeconds(GetWorld());
+        auto& Visual=Site.Visual;
+        const float Duration=AOutpostDisplay::StageEnd(Visual.ToStage)-AOutpostDisplay::StageEnd(Visual.FromStage);
+        const bool MotionFinished=Now-Visual.StartServerSeconds>=Duration;
+        int32 Desired=0;
+        if (IsValid(Site.Rift))
+        {
+            auto* Phases=AFGGamePhaseManager::Get(GetWorld());
+            const int32 NativeStage=Phases?OutpostNativeVisualStage(Phases->GetCurrentGamePhase()):INDEX_NONE;
+            Desired=Phases&&Phases->GetGameIsCompleted()?8:NativeStage==INDEX_NONE?FMath::Max(1,Visual.ToStage):NativeStage;
+            Desired=FMath::Max(Desired,CustomVisualStage);
+            Visual.RequestedMovements.Append(MoveTemp(PendingRiftMovements));
+            PendingRiftMovements.Reset();
+            if (!MotionFinished && (Visual.PlayingRequestedMovement ||
+                (Visual.FromStage == 0 && Visual.ToStage == 1))) continue;
+            if (Visual.Serial == 0)
+            {
+                // A discovered carrier (adoption or a legacy save) begins at its current phase pose.
+                Visual.FromStage = Visual.ToStage = Desired;
+                Visual.StartServerSeconds = Now;
+                ++Visual.Serial;
+                ForceNetUpdate();
+            }
+            if (MotionFinished && !Visual.RequestedMovements.IsEmpty())
+            {
+                const int32 Next=FMath::Clamp(Visual.RequestedMovements[0],1,8);
+                Visual.RequestedMovements.RemoveAt(0);
+                Visual.FromStage=Next-1;
+                Visual.ToStage=Next;
+                Visual.StartServerSeconds=Now;
+                Visual.SavedElapsed=0.f;
+                Visual.PlayingRequestedMovement=true;
+                ++Visual.Serial;
+                continue;
+            }
+        }
+        if (Visual.PlayingRequestedMovement)
+        {
+            Visual.PlayingRequestedMovement=false;
+            Visual.FromStage=Visual.ToStage=Desired;
+            Visual.StartServerSeconds=Now;
+            Visual.SavedElapsed=0.f;
+            ++Visual.Serial;
+        }
+        else if (MotionFinished) Visual.FromStage=Visual.ToStage;
+        if (Desired!=Site.Visual.ToStage)
+        {
+            if (Desired<Site.Visual.FromStage) Site.Visual.FromStage=Desired;
+            if (Site.Visual.FromStage==Site.Visual.ToStage || Desired==0) Site.Visual.StartServerSeconds=Now;
+            Site.Visual.ToStage=Desired; Site.Visual.SavedElapsed=0; ++Site.Visual.Serial;
+            ForceNetUpdate();
+        }
+    }
+}
+
+void AOutpostWorldState::RefreshCombinedSites()
+{
+    if (!HasAuthority() || SaveSchema != 1 || !GetWorld()) return;
+    for (auto& Site : Sites) ReconcileSiteActors(Site);
+    for (TActorIterator<AOutpostCampaignFoundation> It(GetWorld()); It; ++It)
+    {
+        if (It->GetIsDismantled() || It->SharedSite->IsRetired() || MountSiteFor(*It).IsValid()) continue;
+        auto& Site = Sites.AddDefaulted_GetRef();
+        Site.Id = FGuid::NewGuid();
+        Site.Foundation = *It;
+        Site.FoundationIdentity.Bind(*It, GetWorld());
+        ForceNetUpdate();
+    }
+}
+
+bool AOutpostWorldState::SetLinkedStorage(FGuid SiteId, AFGBuildableStorage* Storage, TArray<FString>& Errors)
+{
+    Errors.Reset();
+    if (!HasAuthority() || SaveSchema != 1) Errors.Add(TEXT("Storage links require the server and a supported save format."));
+    auto* Site = Sites.FindByPredicate([&](const auto& Candidate) { return Candidate.Id == SiteId; });
+    if (!Site || !IsValid(Site->Rift)) Errors.Add(TEXT("Choose a built Rift site."));
+    const auto* Profile = GetBuildingProfile();
+    if (Storage && (!Profile || !Profile->IsFeatureEnabled(EOutpostFeature::LinkedStorage))) Errors.Add(TEXT("Linked delivery is disabled."));
+    if (Storage && Site && Site->Rift && Profile)
+    {
+        const auto* Carrier = Site->Rift->FindComponentByClass<UOutpostCarrierComponent>();
+        if (!Carrier || !FOutpostDelivery::LinkedInventory(GetWorld(), Storage,
+            Carrier->GetDeckFrame().TransformPosition(FVector(0,0,-55.)), Profile->LinkedStorageRange))
+            Errors.Add(TEXT("Choose an available storage container within the configured link range."));
+    }
+    if (!Errors.IsEmpty()) return false;
+    FFactoryActorBinding NewLink;
+    if (Storage && Site->LinkedStorage == Storage && Site->StorageIdentity.Matches(Storage, GetWorld())) return true;
+    if (Storage && !NewLink.Bind(Storage, GetWorld())) return false;
+    Site->LinkedStorage = Storage;
+    Site->StorageIdentity = MoveTemp(NewLink);
+    ForceNetUpdate();
+    return true;
+}
+
+void AOutpostWorldState::CollectLinkedDelivery(FOutpostSiteState& Site)
+{
+    const auto* Profile = GetBuildingProfile();
+    auto* Storage = Cast<AFGBuildableStorage>(Site.LinkedStorage);
+    auto* Rift = Site.Rift.Get();
+    auto* Carrier = IsValid(Rift) ? Rift->FindComponentByClass<UOutpostCarrierComponent>() : nullptr;
+    if (!Profile || !Profile->IsFeatureEnabled(EOutpostFeature::LinkedStorage) || !Carrier) return;
+    auto* Inventory = FOutpostDelivery::LinkedInventory(GetWorld(), Storage,
+        Carrier->GetDeckFrame().TransformPosition(FVector(0,0,-55.)), Profile->LinkedStorageRange);
+    auto* Phases = AFGGamePhaseManager::Get(GetWorld());
+    if (!Phases || !Inventory) return;
+    auto* Expected = Phases->GetTargetGamePhase();
+    TArray<FRemainingPhaseCost> Due;
+    Phases->GetRemainingPhaseCosts(Due);
+    TGuardValue<bool> Guard(Carrier->LinkedDeliveryInProgress, true);
+    for (const auto& Row : Due)
+    {
+        if (Row.RemainingCost <= 0) continue;
+        FOutpostDelivery::PayNative(Rift, Inventory, Expected, Row.ItemClass);
+    }
+}
+
+void AOutpostWorldState::NativePhaseChanged(UFGGamePhase* Phase, bool SuppressNarrative)
+{
+    if (!HasAuthority() || !Phase || Phase == LastNativePhase) return;
+    LastNativePhase = Phase;
+    if (CommittedNativePhases.Contains(Phase)) return;
+    CommittedNativePhases.Add(Phase);
+    ++CommitSerial;
+    ForceNetUpdate();
+    OnNativePhaseCommitted.Broadcast(CommitSerial, Phase);
+}
+
+bool AOutpostWorldState::GetSockets(FGuid SiteId, TArray<FOutpostAnchor>& WorldAnchors) const
+{
+    WorldAnchors.Reset();
+    const auto* Site = Sites.FindByPredicate([&](const auto& Candidate) { return Candidate.Id == SiteId; });
+    const auto* Carrier = Site && IsValid(Site->Hub) ? Site->Hub->FindComponentByClass<UOutpostCarrierComponent>() : nullptr;
+    const auto* Foundation = Site ? Site->Foundation.Get() : nullptr;
+    const bool Combined = IsValid(Foundation) && !Foundation->GetIsDismantled() &&
+        !Foundation->SharedSite->IsRetired();
+    if (!Combined && (!Carrier || Carrier->IsBeingRemoved())) return false;
+    const FTransform Deck = Combined ? Foundation->DeckFrame->GetComponentTransform() : Carrier->GetDeckFrame();
+    WorldAnchors = UOutpostLayoutLibrary::GetEquipmentAnchors();
+    if (const auto* Profile=GetBuildingProfile())
+        WorldAnchors.RemoveAll([Profile](const FOutpostAnchor& Anchor){return !Profile->IsPadEnabled(Anchor.Id);});
+    for (auto& Anchor : WorldAnchors)
+        Anchor.LocalTransform = UOutpostLayoutLibrary::ToWorld(Anchor, Deck);
+    return true;
+}
+
+bool AOutpostWorldState::ReserveSocket(FGuid SiteId, FName SocketId, FName ProviderId, AActor* Occupant,
+    FTransform& WorldTransform, TArray<FString>& Errors)
+{
+    Errors.Reset();
+    if (!HasAuthority()) Errors.Add(TEXT("Socket reservation requires the server."));
+    if (!ProviderVersions.Contains(ProviderId)) Errors.Add(TEXT("Unknown socket provider."));
+    if (!IsValid(Occupant) || Occupant->GetWorld() != GetWorld()) Errors.Add(TEXT("Occupant must belong to this world."));
+    else if (!Occupant->GetClass()->ImplementsInterface(UFGSaveInterface::StaticClass())
+        || !IFGSaveInterface::Execute_ShouldSave(Occupant))
+        Errors.Add(TEXT("The supplying mod must save its socket occupant."));
+    auto* Site = Sites.FindByPredicate([&](const auto& Candidate) { return Candidate.Id == SiteId; });
+    for (const auto& Pair : SeatHolds)
+        if (Pair.Value.Site == SiteId && Pair.Value.Seat == SocketId && Pair.Value.Host.IsValid() &&
+            Pair.Value.Requester.IsValid() && Pair.Value.Expires > FPlatformTime::Seconds())
+            Errors.Add(TEXT("Another placement holds this socket."));
+    TArray<FOutpostAnchor> Anchors;
+    if (!Site || !GetSockets(SiteId, Anchors)) Errors.Add(TEXT("Unknown Outpost site."));
+    const auto* Anchor = Anchors.FindByPredicate([&](const auto& Candidate) { return Candidate.Id == SocketId; });
+    if (!Anchor) Errors.Add(TEXT("Unknown or disabled workshop socket."));
+    else if (const auto* Profile=GetBuildingProfile(); Profile && !Profile->AcceptsPadOccupant(SocketId,Occupant))
+        Errors.Add(TEXT("That machine is not permitted on the selected workshop pad."));
+    if (Site)
+    {
+        if (const auto* Existing = Site->Sockets.FindByPredicate([&](const auto& Socket) { return Socket.SocketId == SocketId; }))
+            if ((Existing->Occupant != Occupant && !Existing->Identity.Matches(Occupant, GetWorld())) ||
+                Existing->ProviderId != ProviderId) Errors.Add(TEXT("Socket is reserved for another saved occupant."));
+        for (const auto& OtherSite : Sites)
+            for (const auto& Socket : OtherSite.Sockets)
+                if ((Socket.Occupant == Occupant || Socket.Identity.Matches(Occupant, GetWorld())) &&
+                    (OtherSite.Id != SiteId || Socket.SocketId != SocketId))
+                    Errors.Add(TEXT("Occupant already owns a different socket."));
+    }
+    if (!Errors.IsEmpty()) return false;
+    WorldTransform = Anchor->LocalTransform;
+    if (!Site->Sockets.ContainsByPredicate([&](const auto& Socket) { return Socket.SocketId == SocketId; }))
+    {
+        FOutpostSocketOccupancy Socket; Socket.SocketId = SocketId; Socket.ProviderId = ProviderId; Socket.Occupant = Occupant;
+        if (!Socket.Identity.Bind(Occupant, GetWorld())) return false;
+        Site->Sockets.Add(Socket);
+        ForceNetUpdate();
+    }
+    return true;
+}
+
+bool AOutpostWorldState::ReleaseSocket(FGuid SiteId, FName SocketId, AActor* Occupant)
+{
+    if (!HasAuthority() || !IsValid(Occupant)) return false;
+    auto* Site = Sites.FindByPredicate([&](const auto& Candidate) { return Candidate.Id == SiteId; });
+    if (!Site) return false;
+    const int32 Removed = Site->Sockets.RemoveAll([&](const auto& Socket)
+        { return Socket.SocketId == SocketId && (Socket.Occupant == Occupant || Socket.Identity.Matches(Occupant, GetWorld())); });
+    if (Removed) ForceNetUpdate();
+    return Removed > 0;
+}
+
+FGuid AOutpostWorldState::MountSiteFor(const AActor* SiteActor) const
+{
+    if (!SiteActor) return {};
+    const auto* Site = Sites.FindByPredicate([SiteActor](const auto& Candidate)
+    {
+        return Candidate.Hub.Get() == SiteActor || Candidate.Foundation.Get() == SiteActor;
+    });
+    return Site ? Site->Id : FGuid();
+}
+
+TArray<FFactorySeat> AOutpostWorldState::QueryMountSeats(const AActor* SiteActor) const
+{
+    const FGuid Id = MountSiteFor(SiteActor);
+    const auto* Site = Sites.FindByPredicate([Id](const auto& Candidate) { return Candidate.Id == Id; });
+    TArray<FOutpostAnchor> Anchors;
+    TArray<FFactorySeat> Seats;
+    if (!Site || !GetSockets(Id, Anchors)) return Seats;
+    for (const auto& Anchor : Anchors)
+    {
+        auto& Seat = Seats.AddDefaulted_GetRef();
+        Seat.Id = Anchor.Id;
+        Seat.WorldFrame = Anchor.LocalTransform;
+        Seat.LocalClearance = FBox(FVector(-250., -250., -7.), FVector(250., 250., 600.));
+        if (const auto* Slot = Site->Sockets.FindByPredicate(
+            [&](const auto& Occupancy) { return Occupancy.SocketId == Anchor.Id; }))
+        {
+            Seat.Occupant = Slot->Occupant;
+            Seat.bReserved = true;
+        }
+    }
+    return Seats;
+}
+
+bool AOutpostWorldState::HoldMountSeat(AActor* SiteActor, const FFactoryMountRequest& Request,
+                                      FGuid& Token, FText& Failure)
+{
+    Token.Invalidate();
+    Failure = FText::GetEmpty();
+    const auto Reject = [&Failure](const FText& Reason) { Failure = Reason; return false; };
+    if (!HasAuthority() || SaveSchema != 1 || !IsValid(SiteActor) || !IsValid(Request.Requester) ||
+        Request.Requester->GetWorld() != GetWorld() || !Request.EquipmentClass ||
+        !Request.EquipmentClass->ImplementsInterface(UFGSaveInterface::StaticClass()))
+        return Reject(NSLOCTEXT("FactoryOutpost", "InvalidMount", "A server placement and saveable equipment are required."));
+    const auto Seats = QueryMountSeats(SiteActor);
+    const auto* Seat = Seats.FindByPredicate([&](const auto& Entry) { return Entry.Id == Request.Seat; });
+    if (!Seat || Seat->bReserved || IsValid(Seat->Occupant))
+        return Reject(NSLOCTEXT("FactoryOutpost", "SeatUnavailable", "The selected pad is unavailable."));
+    const auto& Bounds = Request.RequiredClearance;
+    if (!Bounds.IsValid || Bounds.Min.ContainsNaN() || Bounds.Max.ContainsNaN() ||
+        Bounds.Min.X > Bounds.Max.X || Bounds.Min.Y > Bounds.Max.Y || Bounds.Min.Z > Bounds.Max.Z ||
+        !Seat->LocalClearance.IsInsideOrOn(Bounds.Min) ||
+        !Seat->LocalClearance.IsInsideOrOn(Bounds.Max) ||
+        FVector::DistSquared(Request.Requester->GetActorLocation(), Seat->WorldFrame.GetLocation()) > FMath::Square(3500.))
+        return Reject(NSLOCTEXT("FactoryOutpost", "SeatFit", "The equipment does not fit or the player is out of range."));
+    if (const auto* Rules = GetBuildingProfile(); Rules &&
+        !Rules->AcceptsPadOccupant(Request.Seat, Request.EquipmentClass->GetDefaultObject<AActor>()))
+        return Reject(NSLOCTEXT("FactoryOutpost", "SeatClass", "This pad excludes the selected equipment."));
+    const double Now = FPlatformTime::Seconds();
+    const FGuid Site = MountSiteFor(SiteActor);
+    for (auto It = SeatHolds.CreateIterator(); It; ++It)
+    {
+        const FSeatHold& Hold = It.Value();
+        if (Hold.Expires <= Now || !Hold.Host.IsValid() || !Hold.Requester.IsValid())
+            It.RemoveCurrent();
+        else if (Hold.Site == Site && Hold.Seat == Request.Seat)
+            return Reject(NSLOCTEXT("FactoryOutpost", "SeatHeld", "Another placement holds this pad."));
+    }
+    Token = FGuid::NewGuid();
+    SeatHolds.Add(Token, FSeatHold{Site, Request.Seat, SiteActor, Request.Requester.Get(),
+        Request.EquipmentClass.Get(), Now + 5.});
+    return true;
+}
+
+bool AOutpostWorldState::CommitMountSeat(AActor* SiteActor, FGuid Token, AActor* Equipment)
+{
+    const auto* Pending = SeatHolds.Find(Token);
+    if (!HasAuthority() || !Pending || Pending->Host.Get() != SiteActor) return false;
+    const FSeatHold Hold = *Pending;
+    SeatHolds.Remove(Token);
+    if (!Hold.Requester.IsValid() || Hold.Expires <= FPlatformTime::Seconds() ||
+        Hold.Site != MountSiteFor(SiteActor) || !IsValid(Equipment) || Equipment->GetClass() != Hold.EquipmentClass.Get())
+        return false;
+    const auto Seats = QueryMountSeats(SiteActor);
+    const auto* Seat = Seats.FindByPredicate([&](const auto& Entry) { return Entry.Id == Hold.Seat; });
+    if (!Seat || !Equipment->GetActorLocation().Equals(Seat->WorldFrame.GetLocation(), 5.)) return false;
+    const FString Package = Equipment->GetClass()->GetOutermost()->GetName();
+    const FName Provider = FPackageName::GetPackageMountPoint(Package);
+    const FName OwnerId = Provider == TEXT("Script") ? FName(*FPackageName::GetShortName(Package)) : Provider;
+    TArray<FString> Errors;
+    if (!ProviderVersions.Contains(OwnerId) && !RegisterProvider(OwnerId, 1, Errors)) return false;
+    FTransform Mount;
+    return ReserveSocket(Hold.Site, Hold.Seat, OwnerId, Equipment, Mount, Errors);
+}
+
+void AOutpostWorldState::CancelMountSeat(const AActor* SiteActor, FGuid Token)
+{
+    if (!HasAuthority()) return;
+    if (const auto* Hold = SeatHolds.Find(Token); Hold && Hold->Host.Get() == SiteActor) SeatHolds.Remove(Token);
+}
+
+void AOutpostWorldState::RetireMountSite(const AActor* SiteActor)
+{
+    if (!HasAuthority() || !SiteActor) return;
+    const auto Id = MountSiteFor(SiteActor);
+    for (auto It = SeatHolds.CreateIterator(); It; ++It)
+        if (It.Value().Site == Id) It.RemoveCurrent();
+    if (auto* Site = Sites.FindByPredicate([Id](const auto& Candidate) { return Candidate.Id == Id; }))
+    {
+        Site->Sockets.Reset();
+        Site->Hub = nullptr;
+        Site->HubIdentity = {};
+        Site->Foundation = nullptr;
+        Site->FoundationIdentity = {};
+        ForceNetUpdate();
+    }
+}
