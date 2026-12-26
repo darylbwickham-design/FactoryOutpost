@@ -1,0 +1,72 @@
+{
+  "/FactoryOutpost/Works/M_Lance": [],
+  "/FactoryOutpost/Works/M_OutpostPaint": [],
+  "/FactoryOutpost/Works/M_OutpostTravel": [],
+  "/FactoryOutpost/Works/M_Rift10": [],
+  "/FactoryOutpost/Works/SM_R10_Bay_3051925b5": [],
+  "/FactoryOutpost/Works/SM_R10_Bay_b07d021be": [],
+  "/FactoryOutpost/Works/SM_R10_Console_4c9feb20d": [],
+  "/FactoryOutpost/Works/SM_R10_Deck_94fa5c5b1": [],
+  "/FactoryOutpost/Works/SM_R10_Jack_1af6e34fd": [],
+  "/FactoryOutpost/Works/SM_R10_Pile_b1e1cd2a8": [],
+  "/FactoryOutpost/Works/SM_R10_Saddle_3e6f0eb98": [],
+  "/FactoryOutpost/Works/SM_R10_Seal_6e31dac6e": [],
+  "/FactoryOutpost/Works/SM_R10_Seal_a1115ed8c": [],
+  "/FactoryOutpost/Works/SM_R10_Seal_c98436beb": [],
+  "/FactoryOutpost/Works/SM_R10_Seal_d7c87530d": [],
+  "/FactoryOutpost/Works/SM_R10_Seal_e76d0ebed": [],
+  "/FactoryOutpost/Works/SM_R10_Seal_f4b62a2c4": [],
+  "/FactoryOutpost/Works/SM_R10_Shoe_02eea5631": [],
+  "/FactoryOutpost/Works/SM_R10_Toe_814a7d55e": [],
+  "/FactoryOutpost/Icons/Outpost": [],
+  "/FactoryOutpost/Icons/Rift": [],
+  "/FactoryOutpost/Buildings/Build_Outpost": [
+    "/Game/FactoryGame/Buildable/Factory/TradingPost/Build_TradingPost",
+    "/Script/FactoryGame",
+    "/Script/FactoryOutpost",
+    "/Script/Niagara"
+  ],
+  "/FactoryOutpost/Buildings/Build_Rift": [
+    "/FactoryOutpost/Models/SM_RiftIndependentBase",
+    "/Game/FactoryGame/Buildable/Factory/SpaceElevator/Build_SpaceElevator",
+    "/Script/FactoryGame",
+    "/Script/FactoryOutpost"
+  ],
+  "/FactoryOutpost/Buildings/Desc_Outpost": [
+    "/FactoryOutpost/Buildings/Build_Outpost",
+    "/Game/FactoryGame/Buildable/Factory/TradingPost/Desc_TradingPost"
+  ],
+  "/FactoryOutpost/Buildings/Desc_Rift": [
+    "/FactoryOutpost/Buildings/Build_Rift",
+    "/Game/FactoryGame/Buildable/Factory/SpaceElevator/Desc_SpaceElevator"
+  ],
+  "/FactoryOutpost/Buildings/Recipe_Outpost": [
+    "/FactoryOutpost/Buildings/Desc_Outpost",
+    "/Game/FactoryGame/Recipes/Buildings/Recipe_TradingPost"
+  ],
+  "/FactoryOutpost/Buildings/Recipe_Rift": [
+    "/FactoryOutpost/Buildings/Desc_Rift",
+    "/Game/FactoryGame/Recipes/Buildings/TowTruck/Recipe_SpaceElevator"
+  ],
+  "/FactoryOutpost/Models/SM_AnnexFloor": [
+    "/Script/NavigationSystem"
+  ],
+  "/FactoryOutpost/Models/SM_AnnexRoof": [
+    "/Script/NavigationSystem"
+  ],
+  "/FactoryOutpost/Models/SM_AnnexWall": [
+    "/Script/NavigationSystem"
+  ],
+  "/FactoryOutpost/Models/SM_InputBank": [
+    "/Script/NavigationSystem"
+  ],
+  "/FactoryOutpost/Models/SM_InputHousing": [
+    "/Script/NavigationSystem"
+  ],
+  "/FactoryOutpost/Models/SM_RiftIndependentBase": [
+    "/Script/NavigationSystem"
+  ],
+  "/FactoryOutpost/Models/SM_SupportPost": [
+    "/Script/NavigationSystem"
+  ]
+}
