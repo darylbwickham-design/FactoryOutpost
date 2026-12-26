@@ -1,0 +1,34 @@
+{
+  "FileVersion": 3,
+  "Version": 19,
+  "VersionName": "0.11.4-dev",
+  "SemVersion": "0.11.4",
+  "FriendlyName": "Factory Outpost",
+  "Description": "Outpost and Rift replacements with configurable services and public Blueprint/C++ interfaces. Development build.",
+  "CreatedBy": "LumiCon",
+  "GameVersion": ">=588266 <588267",
+  "CanContainContent": true,
+  "Modules": [
+    {
+      "Name": "FactoryOutpost",
+      "Type": "Runtime",
+      "LoadingPhase": "PostDefault"
+    }
+  ],
+  "Plugins": [
+    {
+      "Name": "SML",
+      "Enabled": true,
+      "SemVersion": "^3.12.1"
+    },
+    {
+      "Name": "FactoryParts",
+      "Enabled": true,
+      "SemVersion": "^0.4.1"
+    },
+    {
+      "Name": "ProceduralMeshComponent",
+      "Enabled": true
+    }
+  ]
+}
