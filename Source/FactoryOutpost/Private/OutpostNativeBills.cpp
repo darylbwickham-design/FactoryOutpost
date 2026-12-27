@@ -1,4 +1,5 @@
 #include "OutpostWorldState.h"
+#include "OutpostPolicy.h"
 #include "OutpostCampaignSite.h"
 #include "FGGamePhase.h"
 #include "FGGamePhaseManager.h"
@@ -35,13 +36,23 @@ bool AOutpostWorldState::ValidateNativeBills(const UOutpostProfile& Profile,TArr
             (Original?Original->Cost.IsEmpty():Phase->mCosts.IsEmpty()))
             Errors.Add(FString::Printf(TEXT("%s is not an installed Project Assembly shipping bill."),*Bill.Phase.ToString()));
     }
+    // A loaded world has saved its effective bill while the native asset has
+    // reverted to stock. Rebinding exactly that paid definition is a restore.
+    const auto Restoring=[&](const FOutpostPhaseBill& Bill)
+    {
+        return PreparingProvider && ProgressionSelection.NativeBills.ContainsByPredicate([&](const auto& Saved)
+        {
+            return Saved.Phase==Bill.Phase && Saved.Cost.Num()==Bill.Cost.Num() &&
+                Algo::AllOf(Saved.Cost,[&](const FItemAmount& Item){return BillAmount(Bill.Cost,Item.ItemClass)==Item.Amount;});
+        });
+    };
     if (auto* Current=Manager->GetCurrentGamePhase())
     {
         const int32 CompletedIndex=Manager->GetGamePhaseIndexFromGamePhase(Current);
         const auto PreservesCompleted=[&](const FOutpostPhaseBill& Bill)
         {
             auto* Phase=Bill.Phase.Get();
-            return !Phase || Manager->GetGamePhaseIndexFromGamePhase(Phase)>CompletedIndex ||
+            return !Phase || Restoring(Bill) || Manager->GetGamePhaseIndexFromGamePhase(Phase)>CompletedIndex ||
                 (Bill.Cost.Num()==Phase->mCosts.Num() && Algo::AllOf(Bill.Cost,[&](const FItemAmount& Item)
                     {return BillAmount(Phase->mCosts,Item.ItemClass)==Item.Amount;}));
         };
@@ -59,7 +70,7 @@ bool AOutpostWorldState::ValidateNativeBills(const UOutpostProfile& Profile,TArr
     if (!Incoming && !Baseline) return true;
     const auto& NewCost=Incoming?Incoming->Cost:Baseline->Cost;
     for (TActorIterator<AFGBuildableSpaceElevator> It(GetWorld());It;++It)
-        if (!It->GetIsDismantled() &&
+        if ((!Incoming || !Restoring(*Incoming)) && !It->GetIsDismantled() &&
             (It->GetSpaceElevatorState()!=ESpaceElevatorState::ESES_Load || !It->GetInteractingPlayers().IsEmpty()))
         {
             Errors.Add(TEXT("Close the elevator terminal and finish any current send before editing its bill."));
@@ -82,10 +93,18 @@ bool AOutpostWorldState::ValidateNativeBills(const UOutpostProfile& Profile,TArr
     return Errors.IsEmpty();
 }
 
+static bool SameBill(const TArray<FItemAmount>& A,const TArray<FItemAmount>& B)
+{
+    return A.Num()==B.Num() && Algo::AllOf(A,[&](const auto& Item){return BillAmount(B,Item.ItemClass)==Item.Amount;});
+}
+
 void AOutpostWorldState::RestoreNativeBills()
 {
     for (const auto& Original:OriginalPhaseBills)
-        if (auto* Phase=Original.Phase.Get()) Phase->mCosts=Original.Cost;
+        if (auto* Phase=Original.Phase.Get())
+            if (const auto* Last=WrittenPhaseBills.FindByPredicate([&](const auto& Row){return Row.Phase==Original.Phase;});
+                Last && SameBill(Phase->mCosts,Last->Cost)) Phase->mCosts=Original.Cost;
+    WrittenPhaseBills.Reset();
     OriginalPhaseBills.Reset();
 }
 
@@ -100,6 +119,7 @@ void AOutpostWorldState::UpdateNativeBills()
             Original.Phase=Phase;
             Original.Cost=Phase->mCosts;
             Phase->mCosts=Override.Cost;
+            WrittenPhaseBills.Add(Override);
         }
 }
 
@@ -118,6 +138,15 @@ static UFGRecipe* ConstructionRecipe(bool Hub,bool Replacement)
         TEXT("/FactoryOutpost/Buildings/Recipe_Outpost.Recipe_Outpost_C")};
     auto* Class=LoadClass<UFGRecipe>(nullptr,Replacement?Outpost[Hub]:Native[Hub]);
     return Class?Class->GetDefaultObject<UFGRecipe>():nullptr;
+}
+
+bool OutpostPolicy::SeedConstructionBill(bool Hub,FOutpostConstructionBill& Bill)
+{
+    const auto* Recipe=ConstructionRecipe(Hub,false);
+    if (!Recipe || Recipe->GetIngredients().IsEmpty()) return false;
+    Bill.Hub=Hub;
+    Bill.Cost=Recipe->GetIngredients();
+    return true;
 }
 
 bool AOutpostWorldState::ValidateConstructionBills(const UOutpostProfile& Profile,TArray<FString>& Errors) const
@@ -154,7 +183,7 @@ void AOutpostWorldState::RestoreConstructionBills()
 {
     if (const auto* Field=ConstructionIngredients())
         for (const auto& Snapshot:OriginalConstructionBills)
-            if (auto* Recipe=Snapshot.Recipe.Get())
+            if (auto* Recipe=Snapshot.Recipe.Get(); Recipe && SameBill(Recipe->GetIngredients(),Snapshot.Written))
                 *Field->ContainerPtrToValuePtr<TArray<FItemAmount>>(Recipe)=Snapshot.Cost;
     OriginalConstructionBills.Reset();
 }
@@ -169,7 +198,7 @@ void AOutpostWorldState::UpdateConstructionBills()
         for (bool Replacement:{false,true})
             if (auto* Recipe=ConstructionRecipe(Bill.Hub,Replacement))
             {
-                OriginalConstructionBills.Add({Recipe,Recipe->GetIngredients()});
+                OriginalConstructionBills.Add({Recipe,Recipe->GetIngredients(),Bill.Cost});
                 *Field->ContainerPtrToValuePtr<TArray<FItemAmount>>(Recipe)=Bill.Cost;
             }
 }

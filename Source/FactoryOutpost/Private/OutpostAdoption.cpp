@@ -1,6 +1,7 @@
 #include "OutpostWorldState.h"
 #include "OutpostCampaignSite.h"
 #include "OutpostCarrierComponent.h"
+#include "OutpostDeckGeometry.h"
 #include "OutpostProfileLibrary.h"
 #include "Buildables/FGBuildableTradingPost.h"
 #include "Buildables/FGBuildableSpaceElevator.h"
@@ -34,7 +35,7 @@ static bool HasConnections(AFGBuildable* Building)
 bool AOutpostWorldState::AdoptVanillaBuilding(AFGBuildable* Building,bool Preview,TArray<FString>& Errors)
 {
     Errors.Reset();
-    if (!HasAuthority() || SaveSchema!=1 || ApplyingRules || SubmittingOrder || UOutpostCampaignSite::HasRecipeProvider(this))
+    if (!HasAuthority() || !SupportsWorldPlan() || SaveSchema!=1 || ApplyingRules || SubmittingOrder || UOutpostCampaignSite::HasRecipeProvider(this))
     {
         Errors.Add(TEXT("Adoption requires the standalone world authority and a supported save."));
         return false;
@@ -78,6 +79,11 @@ bool AOutpostWorldState::AdoptVanillaBuilding(AFGBuildable* Building,bool Previe
             return false;
         }
 
+    if (Hub && !OutpostEntrances(*Building,OutpostDeckFrame(*Building),nullptr))
+    {
+        Errors.Add(TEXT("The two entrance landings require clear, reachable terrain or foundations at this anchor."));
+        return false;
+    }
     FCollisionQueryParams Query(SCENE_QUERY_STAT(OutpostAdoption),false,Building);
     if (HasConnections(Building))
         Errors.Add(TEXT("Disconnect the building's belts, lifts and power connections before adoption."));
@@ -117,7 +123,7 @@ bool AOutpostWorldState::AdoptVanillaBuilding(AFGBuildable* Building,bool Previe
 
 void AOutpostWorldState::RestoreAdoptedBuildings()
 {
-    if (SaveSchema!=1 || UOutpostCampaignSite::HasRecipeProvider(this)) return;
+    if (SaveSchema!=1 || !SupportsWorldPlan() || UOutpostCampaignSite::HasRecipeProvider(this)) return;
     for (auto& Building:AdoptedBuildings)
     {
         if (!IsValid(Building) || Building->GetIsDismantled() || Building->FindComponentByClass<UOutpostCarrierComponent>())

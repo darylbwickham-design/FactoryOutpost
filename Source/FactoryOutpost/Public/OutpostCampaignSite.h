@@ -1,6 +1,7 @@
 #pragma once
 #include "CoreMinimal.h"
 #include "Components/ActorComponent.h"
+#include "OutpostSettlement.h"
 #include "OutpostCampaignSite.generated.h"
 
 USTRUCT()
@@ -40,6 +41,10 @@ public:
     void CaptureAnimationForSave();
     UFUNCTION(BlueprintCallable, Category="Factory Outpost")
     void Pack();
+    UFUNCTION(BlueprintPure,Category="Factory Outpost")
+    FOutpostSettlement GetSettlement() const { return Settlement; }
+    UFUNCTION(BlueprintPure,Category="Factory Outpost")
+    int32 GetInstallationStage() const { return Stage; }
     bool IsRetired() const { return Retired; }
     void PreviewMotion(int32 Step, float Fraction);
     void ResumeAnimation();
@@ -47,6 +52,9 @@ public:
     class UMaterialInstanceDynamic* RigPaint() const;
 private:
     UFUNCTION() void RefreshStage();
+    UPROPERTY(ReplicatedUsing=RefreshStage,SaveGame) FOutpostSettlement Settlement;
+    TSharedPtr<struct FOutpostShell> Shell;
+    FTimerHandle SettlementTimer;
     UPROPERTY(ReplicatedUsing=RefreshStage, SaveGame) int32 Stage=0;
     UPROPERTY(ReplicatedUsing=RefreshStage, SaveGame) int32 PreviousStage=0;
     UPROPERTY(ReplicatedUsing=RefreshStage, Transient) float MotionStart=-BIG_NUMBER;

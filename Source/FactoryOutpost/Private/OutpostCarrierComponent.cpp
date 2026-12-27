@@ -1,9 +1,12 @@
 #include "OutpostCarrierComponent.h"
 #include "OutpostDeckGeometry.h"
+#include "OutpostShell.h"
 #include "OutpostMountHost.h"
 #include "OutpostCampaignSite.h"
 #include "OutpostCampaignFoundation.h"
 #include "OutpostProfileLibrary.h"
+#include "OutpostProvider.h"
+#include "OutpostProviderRegistry.h"
 #include "FGFactoryColoringTypes.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Net/UnrealNetwork.h"
@@ -97,6 +100,7 @@ bool UOutpostCarrierComponent::CanApplyProfile(const UOutpostProfile* Profile, T
 
 void UOutpostCarrierComponent::RefreshFromSettings()
 {
+    PresentationDirty=true;
     if (ModelReady && !Removing) ApplyProfilePresentation();
 }
 
@@ -154,6 +158,7 @@ static bool AssembleDeck(AActor* BuildingOwner, const FTransform& Deck, bool Hub
     if (Finish) Paint=Finish;
     for (const auto& Part : Parts)
     {
+        if (Part.Kind==11) { OutpostRegisterLadder(*BuildingOwner,Deck,Part); continue; }
         auto* Component = NewObject<UStaticMeshComponent>(BuildingOwner, NAME_None, RF_Transient);
         BuildingOwner->AddInstanceComponent(Component);
         Component->SetupAttachment(BuildingOwner->GetRootComponent());
@@ -166,8 +171,14 @@ static bool AssembleDeck(AActor* BuildingOwner, const FTransform& Deck, bool Hub
         Component->SetWorldTransform(Part.Local * Deck);
         Component->SetCollisionProfileName(TEXT("BlockAll"));
         Component->SetCollisionEnabled(Part.Kind == 0 || Part.Kind == 3 || Part.Kind >= 5 ? ECollisionEnabled::QueryAndPhysics : ECollisionEnabled::NoCollision);
+        if (Part.Kind!=3) Component->SetCollisionResponseToChannel(ECC_GameTraceChannel13,ECR_Ignore);
+        if (Part.Kind==3 && UOutpostProviderLibrary::Control(BuildingOwner,false)==EOutpostControl::Disabled)
+        {
+            Component->SetVisibility(false);
+            Component->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+        }
         Component->SetGenerateOverlapEvents(false);
-        Component->SetCanEverAffectNavigation(Part.Kind == 0);
+        Component->SetCanEverAffectNavigation(Part.Kind == 0 || Part.Kind==10);
         if (Paint) Component->SetMaterial(0, Paint);
         if (Part.Kind == 0 || Part.Kind == 2) Component->SetCustomPrimitiveDataFloat(20, 1.f);
         Component->ComponentTags.Add(TEXT("FactoryOutpost.Physical"));
@@ -242,6 +253,9 @@ bool UOutpostCarrierComponent::RefreshAttachments()
             Component->SetStaticMesh(Available.FindChecked(Part.Id));
             Component->SetWorldTransform(Part.Local * GetDeckFrame());
             Component->SetCollisionProfileName(TEXT("BlockAll"));
+            Component->SetCollisionResponseToChannel(ECC_GameTraceChannel13,ECR_Ignore);
+            if (DeckPaint && Part.Asset.StartsWith(TEXT("/FactoryOutpost/Models/")))
+                Component->SetMaterial(0,DeckPaint);
             if (Part.VisualOnly)
             {
                 Component->SetCollisionEnabled(ECollisionEnabled::NoCollision);
@@ -328,6 +342,8 @@ static void FitDesk(AFGBuildableHubTerminal& Terminal, const FTransform& Deck)
         Surface->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
         Surface->RegisterComponent();
     }
+    Surface->SetCollisionEnabled(UOutpostProviderLibrary::Control(&Terminal,true)==EOutpostControl::Disabled?
+        ECollisionEnabled::NoCollision:ECollisionEnabled::QueryOnly);
     TInlineComponentArray<USceneComponent*> Scene(&Terminal);
     for (auto* Component : Scene)
         if (Component->GetFName() == TEXT("HighlightEffectLocation"))
@@ -380,8 +396,7 @@ static void HideHubDecor(AFGBuildableTradingPost& Hub)
     if (!Toy.IsValid()) Toy=FindObject<UClass>(nullptr,TEXT("/Game/FactoryGame/Buildable/Factory/TradingPost/InteractableProps/BP_NewtonsCradle.BP_NewtonsCradle_C"));
     if (Toy.IsValid())
         for (TActorIterator<AActor> It(Hub.GetWorld(),Toy.Get());It;++It)
-            if (Attached.Contains(*It) || It->GetOwner()==&Hub ||
-                FVector::DistSquared(It->GetActorLocation(),Hub.GetActorLocation())<FMath::Square(1550.))
+            if (Attached.Contains(*It) || It->GetOwner()==&Hub)
             {
                 It->SetActorHiddenInGame(true);
                 It->SetActorEnableCollision(false);
@@ -459,6 +474,12 @@ void UOutpostCarrierComponent::FitElevatorInputs()
     }
 }
 
+void UOutpostCarrierComponent::RefreshBody()
+{
+    if (Removing || !GetWorld() || GetWorld()->bIsTearingDown) return;
+    if (auto* State=AOutpostWorldState::Get(this)) State->ReconcileRift(*this);
+}
+
 void UOutpostCarrierComponent::Refresh()
 {
     if (Removing || !GetWorld() || GetWorld()->bIsTearingDown) return;
@@ -481,57 +502,77 @@ void UOutpostCarrierComponent::Refresh()
     if (Hub)
     {
         FitHubServices();
-        if (Hub->HasAuthority()) AOutpostCampaignFoundation::UpdateCoveredHatchers(GetWorld());
+        if (Hub->HasAuthority() && GetWorld()->GetTimeSeconds()>=NextDecorCheck) AOutpostCampaignFoundation::UpdateCoveredHatchers(GetWorld());
     }
     if (Elevator) FitElevatorInputs();
     // Blueprint upgrade callbacks can re-show or replace the main stock mesh.
     // The native HUB skeleton is the ship and its docking mechanism. Keep its animation owner.
-    TInlineComponentArray<UStaticMeshComponent*> Stock(GetOwner());
-    for (auto* Mesh : Stock)
+    const bool DecorDue=GetWorld()->GetTimeSeconds()>=NextDecorCheck;
+    if (DecorDue || PresentationDirty || (Hub && Hub->IsTradingPostComplete()!=LastComplete))
     {
-        if (Mesh->ComponentTags.Contains(TEXT("FactoryOutpost.Physical"))) continue;
-        Mesh->SetVisibility(false, false);
-        Mesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-    }
-    TInlineComponentArray<USkeletalMeshComponent*> Skeletons(GetOwner());
-    for (auto* Mesh : Skeletons)
-    {
-        if (Hub && Mesh->GetFName() == TEXT("MainMesh_skl"))
+        TInlineComponentArray<UStaticMeshComponent*> Stock(GetOwner());
+        for (auto* Mesh : Stock)
         {
-            Mesh->SetMobility(EComponentMobility::Movable);
-            // The cooked LowerBase underside is 203.55 cm above the skeletal pivot.
-            const FTransform DockPose=FTransform(FRotator(0.,150.,0.),FVector(2450.,4243.52448,680.)) * GetDeckFrame();
-            if (!Mesh->ComponentHasTag(TEXT("OutpostShipFitted")))
-            {
-                Mesh->SetWorldTransform(DockPose);
-                Mesh->ComponentTags.Add(TEXT("OutpostShipFitted"));
-            }
-            if (GetNetMode()!=NM_DedicatedServer && Hub->IsTradingPostComplete() && IsFeatureEnabled(EOutpostFeature::MilestoneShip))
-            {
-                Mesh->VisibilityBasedAnimTickOption=EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
-                Mesh->SetComponentTickEnabled(true);
-                Mesh->bPauseAnims=false;
-                if (auto* Manager=AFGSchematicManager::Get(Hub->GetWorld()))
-                {
-                    const FName Away(TEXT("OutpostShipAway"));
-                    const bool InFlight=!Manager->IsShipAtTradingPost();
-                    if (Mesh->ComponentHasTag(Away)!=InFlight)
-                    {
-                        UE_LOG(LogOutpostCarrier,Display,TEXT("Milestone ship away=%d remaining=%.2f"),InFlight,Manager->GetTimeUntilShipReturn());
-                        if (InFlight) Mesh->ComponentTags.Add(Away);
-                        else Mesh->ComponentTags.Remove(Away);
-                    }
-                }
-            }
-        }
-        else if (Elevator)
-        {
+            if (Mesh->ComponentTags.Contains(TEXT("FactoryOutpost.Physical"))) continue;
+            // The native seasonal controller owns these decorations.
+            if (Hub && (Mesh->GetName().Contains(TEXT("Ficsmas")) || Mesh->GetName().Contains(TEXT("Christmas")))) continue;
             Mesh->SetVisibility(false, false);
             Mesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
         }
+        TInlineComponentArray<USkeletalMeshComponent*> Skeletons(GetOwner());
+        for (auto* Mesh : Skeletons)
+        {
+            if (Hub && Mesh->GetFName() == TEXT("MainMesh_skl"))
+            {
+                Mesh->SetMobility(EComponentMobility::Movable);
+                // The cooked LowerBase underside is 203.55 cm above the skeletal pivot.
+                const FTransform DockPose=FTransform(FRotator(0.,150.,0.),FVector(2450.,4243.52448,680.)) * GetDeckFrame();
+                if (!Mesh->ComponentHasTag(TEXT("OutpostShipFitted")))
+                {
+                    Mesh->SetWorldTransform(DockPose);
+                    Mesh->ComponentTags.Add(TEXT("OutpostShipFitted"));
+                }
+                if (GetNetMode()!=NM_DedicatedServer && Hub->IsTradingPostComplete() && IsFeatureEnabled(EOutpostFeature::MilestoneShip))
+                {
+                    Mesh->VisibilityBasedAnimTickOption=EVisibilityBasedAnimTickOption::AlwaysTickPose;
+                    Mesh->SetComponentTickEnabled(true);
+                    Mesh->bPauseAnims=false;
+                    if (auto* Manager=AFGSchematicManager::Get(Hub->GetWorld()))
+                    {
+                        const FName Away(TEXT("OutpostShipAway"));
+                        const bool InFlight=!Manager->IsShipAtTradingPost();
+                        if (Mesh->ComponentHasTag(Away)!=InFlight)
+                        {
+                            UE_LOG(LogOutpostCarrier,Display,TEXT("Milestone ship away=%d remaining=%.2f"),InFlight,Manager->GetTimeUntilShipReturn());
+                            if (InFlight) Mesh->ComponentTags.Add(Away);
+                            else Mesh->ComponentTags.Remove(Away);
+                        }
+                    }
+                }
+                else
+                {
+                    // Dedicated servers still own the ship body when it is enabled.
+                    const bool Present=Hub->IsTradingPostComplete() && IsFeatureEnabled(EOutpostFeature::MilestoneShip);
+                    if (!Present && !SavedShipCollision.IsSet()) SavedShipCollision=Mesh->GetCollisionEnabled();
+                    Mesh->SetComponentTickEnabled(false);
+                }
+            }
+            else if (Elevator)
+            {
+                Mesh->SetVisibility(false, false);
+                Mesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+            }
+        }
+        if (Hub) HideHubDecor(*Hub);
+        NextDecorCheck=GetWorld()->GetTimeSeconds()+2.;
     }
-    ApplyProfilePresentation();
-    if (Hub) HideHubDecor(*Hub);
+    if (Hub && Hub->IsTradingPostComplete()!=LastComplete) PresentationDirty=true;
+    if (Elevator && (IsDocked()!=LastDocked || !InputsFitted ||
+        (DecorDue && LastDocked && !SuppressedMarker && IsFeatureEnabled(EOutpostFeature::SharedDockMarker)))) PresentationDirty=true;
+    if (PresentationDirty) ApplyProfilePresentation();
+    else if (Hub)
+        if (const auto* WorldState=AOutpostWorldState::Get(this))
+            UOutpostFacilityLibrary::RefreshFacilityPresentation(Hub,WorldState->GetBuildingProfile());
     const auto& Swatch=Building->GetCustomizationData_Native();
     bool SwatchChanged=AppliedColorSlot!=Swatch.ColorSlot || AppliedSwatch.Num()!=Swatch.Data.Num();
     for (int32 Index=0;!SwatchChanged && Index<AppliedSwatch.Num();++Index)
@@ -544,6 +585,7 @@ void UOutpostCarrierComponent::Refresh()
         AppliedSwatch.Reset(Swatch.Data.Num());
         for (float Value:Swatch.Data) AppliedSwatch.Add(Value);
     }
+    if (Elevator) RefreshBody();
     if (!Elevator || GetNetMode() == NM_DedicatedServer) return;
     const auto* State = AOutpostWorldState::Get(this);
     const auto* Visual = State ? State->FindRiftVisual(Elevator) : nullptr;
@@ -623,7 +665,10 @@ void UOutpostCarrierComponent::ApplyProfilePresentation()
     const auto* State = AOutpostWorldState::Get(this);
     const auto* Profile = State ? State->GetBuildingProfile() : nullptr;
     if (!Profile) return;
-    RefreshAttachments();
+    if (!RefreshAttachments()) return;
+    PresentationDirty=false;
+    LastDocked=IsDocked();
+    if (auto* Post=Cast<AFGBuildableTradingPost>(GetOwner())) LastComplete=Post->IsTradingPostComplete();
     const auto Workshop=UOutpostLayoutLibrary::GetWorkshopAnchors();
     for (const auto& Part:PhysicalParts)
         if (IsValid(Part))
@@ -634,6 +679,7 @@ void UOutpostCarrierComponent::ApplyProfilePresentation()
                 Part->SetVisibility(Enabled, false);
                 Part->SetCollisionEnabled(Enabled ? ECollisionEnabled::QueryAndPhysics : ECollisionEnabled::NoCollision);
             }
+            if (Part->ComponentTags.Num()<2) continue;
             for (const auto& Pad:Workshop)
                 if (Part->ComponentHasTag(Pad.Id))
                     Part->SetVisibility(Profile->IsPadEnabled(Pad.Id),false);
@@ -647,7 +693,22 @@ void UOutpostCarrierComponent::ApplyProfilePresentation()
         TInlineComponentArray<USkeletalMeshComponent*> Ships(Hub);
         for (auto* Ship : Ships)
             if (Ship->GetFName() == TEXT("MainMesh_skl"))
-                Ship->SetVisibility(Hub->IsTradingPostComplete() && Profile->IsFeatureEnabled(EOutpostFeature::MilestoneShip), false);
+            {
+                const bool Present=Hub->IsTradingPostComplete() && Profile->IsFeatureEnabled(EOutpostFeature::MilestoneShip);
+                Ship->SetVisibility(Present,false);
+                if (!Present)
+                {
+                    if (!SavedShipCollision.IsSet()) SavedShipCollision=Ship->GetCollisionEnabled();
+                    Ship->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+                    Ship->SetComponentTickEnabled(false);
+                }
+                else if (SavedShipCollision.IsSet())
+                {
+                    Ship->SetCollisionEnabled(SavedShipCollision.GetValue());
+                    SavedShipCollision.Reset();
+                    Ship->SetComponentTickEnabled(GetNetMode()!=NM_DedicatedServer);
+                }
+            }
         if (Hub->HasAuthority())
         {
             TInlineComponentArray<UChildActorComponent*> Starts(Hub);
@@ -697,6 +758,9 @@ void UOutpostCarrierComponent::BeginDismantle()
 {
     if (Removing) return;
     Removing = true;
+    if (GetWorld()) GetWorld()->GetTimerManager().ClearTimer(SettlementTimer);
+    if (Shell) Shell->Retire();
+    if (GetOwner()) OutpostRetireLadders(*GetOwner());
     if (auto* Hub = Cast<AFGBuildableTradingPost>(GetOwner()); Hub && Hub->HasAuthority())
         AOutpostCampaignFoundation::UpdateCoveredHatchers(GetWorld());
     if (GetWorld()) GetWorld()->GetTimerManager().ClearTimer(RefreshTimer);
@@ -714,6 +778,7 @@ void UOutpostCarrierComponent::BeginDismantle()
 
 void UOutpostCarrierComponent::EndPlay(const EEndPlayReason::Type Reason)
 {
+    Unloading=Reason!=EEndPlayReason::Destroyed;
     BeginDismantle();
     Super::EndPlay(Reason);
 }
@@ -727,7 +792,20 @@ bool UOutpostCampaignSite::ClaimBuildingRecipes(const UObject* Context,FName Pro
 {
     auto* World=Context?Context->GetWorld():nullptr;
     auto* State=World?World->GetSubsystem<UOutpostWorldSubsystem>():nullptr;
-    if (!State || Provider.IsNone() || (!State->RecipeProvider.IsNone() && State->RecipeProvider!=Provider)) return false;
+    const auto* Coordinator=World?World->GetSubsystem<UFactoryWorldPlan>():nullptr;
+    const auto* Plan=Coordinator?Coordinator->GetPlan():nullptr;
+    if (!State || !Plan || Plan->Stamp.Campaign.IsNone() || Provider.IsNone() || !MakeBuildingProfile ||
+        !Plan->Providers.Contains(Provider) ||
+        !Plan->Definitions.ContainsByPredicate([&](const auto& Row){
+            return Row.Target==TEXT("FactoryOutpost.Sites") && Row.Field==TEXT("CampaignRecipeProvider")
+                && Row.Id.ToString().StartsWith(Provider.ToString()+TEXT(".")) && Plan->Reachable.Contains(Row.Id);
+        }) || (!State->RecipeProvider.IsNone() && (State->RecipeProvider!=Provider ||
+            State->CampaignBuildingProfile!=MakeBuildingProfile))) return false;
+    auto* Registry=World->GetSubsystem<UOutpostProviderRegistry>();
+    if (!Registry) return false;
+    if (Registry->bClaim && State->RecipeProvider==Provider && State->CampaignBuildingProfile==MakeBuildingProfile) return true;
+    FString Why;
+    if (!Registry->StageClaim(Provider,MakeBuildingProfile(State),*Plan,Why)) return false;
     State->RecipeProvider=Provider;
     State->CampaignBuildingProfile=MakeBuildingProfile;
     return true;
@@ -736,7 +814,9 @@ void UOutpostCampaignSite::ReleaseBuildingRecipes(const UObject* Context,FName P
 {
     auto* World=Context?Context->GetWorld():nullptr;
     auto* State=World?World->GetSubsystem<UOutpostWorldSubsystem>():nullptr;
-    if (!State || State->RecipeProvider!=Provider) return;
+    if (!State || State->RecipeProvider!=Provider || !State->CampaignBuildingProfile) return;
+    if (auto* Registry=World->GetSubsystem<UOutpostProviderRegistry>(); Registry && Registry->bClaim)
+        Registry->Undo();
     State->RecipeProvider=NAME_None;
     State->CampaignBuildingProfile=nullptr;
 }
@@ -750,7 +830,9 @@ UOutpostProfile* UOutpostCampaignSite::MakeCampaignBuildingProfile(UObject* Oute
 {
     auto* World=Outer?Outer->GetWorld():nullptr;
     const auto* State=World?World->GetSubsystem<UOutpostWorldSubsystem>():nullptr;
-    return State&&State->CampaignBuildingProfile?State->CampaignBuildingProfile(Outer):UOutpostProfileLibrary::MakeVanillaProfile(Outer);
+    if (const auto* D=UOutpostProviderLibrary::Active(Outer);D && D->Building)
+        return DuplicateObject<UOutpostProfile>(D->Building,Outer);
+    return State&&State->CampaignBuildingProfile?State->CampaignBuildingProfile(Outer):nullptr;
 }
 const TCHAR* UOutpostCampaignSite::DeckAsset(){ return TEXT("/FactoryOutpost/Works/SM_R10_Deck_94fa5c5b1.SM_R10_Deck_94fa5c5b1"); }
 UOutpostCampaignSite::UOutpostCampaignSite(){ SetIsReplicatedByDefault(true); }
@@ -758,6 +840,7 @@ void UOutpostCampaignSite::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>&
 {
     Super::GetLifetimeReplicatedProps(OutLifetimeProps);
     DOREPLIFETIME(UOutpostCampaignSite,Stage);
+    DOREPLIFETIME(UOutpostCampaignSite,Settlement);
     DOREPLIFETIME(UOutpostCampaignSite,PreviousStage);
     DOREPLIFETIME(UOutpostCampaignSite,MotionStart);
     DOREPLIFETIME(UOutpostCampaignSite,PulseStart);
@@ -786,6 +869,35 @@ void UOutpostCampaignSite::BeginPlay()
     if (Material) Paint=UMaterialInstanceDynamic::Create(Material,this);
     AssembleDeck(Building,Deck,false,true,Parts,Paint);
     AssembleDeck(Building,Deck,true,false,Parts,Paint);
+    Shell=MakeShared<FOutpostShell>();
+    if (Building->HasAuthority() && Settlement.Installed>=0)
+    {
+        FString Reason;
+        if (!FOutpostShell::Clear(*Building,Settlement.Installed,INDEX_NONE,Reason,true))
+        {
+            Settlement.Pending=Settlement.Installed;
+            Settlement.Installed=INDEX_NONE;
+            Settlement.Obstruction=Reason;
+            ++Settlement.Revision;
+            Building->ForceNetUpdate();
+        }
+    }
+    // Combined sites have no standalone ship cradle.
+    const auto Pads=UOutpostLayoutLibrary::GetWorkshopAnchors();
+    const auto* State=AOutpostWorldState::Get(this);
+    const auto* Definition=UOutpostProviderLibrary::Active(this);
+    const auto* Profile=Definition&&Definition->Building?Definition->Building.Get():
+        (State?State->GetBuildingProfile():nullptr);
+    for (auto& Part:Parts)
+    {
+        if (Part->ComponentHasTag(TEXT("FactoryOutpost.ShipFoot")))
+        {
+            Part->SetVisibility(false);
+            Part->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+        }
+        if (Profile) for (const auto& Pad:Pads)
+            if (Part->ComponentHasTag(Pad.Id)) Part->SetVisibility(Profile->IsPadEnabled(Pad.Id));
+    }
     if (GetNetMode()!=NM_DedicatedServer)
     {
         FActorSpawnParameters Spawn;
@@ -806,10 +918,11 @@ float UOutpostCampaignSite::StageDuration(int32 Stage)
 }
 void UOutpostCampaignSite::SetInstallationStage(int32 NewStage,float StartSeconds)
 {
-    if (Retired || !GetOwner()->HasAuthority() || NewStage==Stage ||
+    if (Retired || !GetOwner()->HasAuthority() || NewStage==Stage || !FMath::IsFinite(StartSeconds) ||
         NewStage<0 || NewStage>UOutpostLayoutLibrary::GetMotionStageCount()) return;
     GetOwner()->FlushNetDormancy();
     PreviousStage=Stage;
+    RequestedClip=FOutpostRequestedClip{};
     MotionStart=NewStage==Stage+1 && StartSeconds>=0.f?StartSeconds:-BIG_NUMBER;
     Stage=NewStage;
     RefreshStage();
@@ -855,12 +968,34 @@ void UOutpostCampaignSite::CaptureAnimationForSave()
 }
 void UOutpostCampaignSite::RefreshStage()
 {
-    if (Retired) return;
+    if (Retired || !Shell || !GetWorld() || GetWorld()->bIsTearingDown) return;
+    auto& Timers=GetWorld()->GetTimerManager();
+    if (GetOwner()->HasAuthority())
+    {
+        Timers.ClearTimer(SettlementTimer);
+        float End=MotionStart>-BIG_NUMBER ? MotionStart+StageDuration(Stage) : -BIG_NUMBER;
+        if (HasMotionClip()) End=FMath::Max(End,RequestedClip.Start+StageDuration(RequestedClip.Motion));
+        const float Delay=End-CampaignTime(GetWorld());
+        if (Delay>0.f)
+        {
+            if (Settlement.Installed==INDEX_NONE && Settlement.Pending==INDEX_NONE)
+                OutpostSettle(*GetOwner(),Settlement,MotionStart>-BIG_NUMBER?PreviousStage:Stage);
+            Timers.SetTimer(SettlementTimer,this,&UOutpostCampaignSite::RefreshStage,Delay+.01f,false);
+        }
+        else
+        {
+            OutpostSettle(*GetOwner(),Settlement,Stage);
+            if (Settlement.Pending!=INDEX_NONE)
+                Timers.SetTimer(SettlementTimer,this,&UOutpostCampaignSite::RefreshStage,2.f,false);
+        }
+    }
+    Shell->Sync(*GetOwner(),Settlement);
     for (auto& Part:Parts)
         if (IsValid(Part) && Part->ComponentHasTag(TEXT("FactoryOutpost.Console")))
         {
-            Part->SetVisibility(Stage>0);
-            Part->SetCollisionEnabled(Stage>0?ECollisionEnabled::QueryAndPhysics:ECollisionEnabled::NoCollision);
+            const bool Visible=Stage>0 && UOutpostProviderLibrary::Control(this,false)!=EOutpostControl::Disabled;
+            Part->SetVisibility(Visible);
+            Part->SetCollisionEnabled(Visible?ECollisionEnabled::QueryAndPhysics:ECollisionEnabled::NoCollision);
         }
     if (!IsValid(Display)) return;
     if (HasMotionClip())
@@ -890,6 +1025,9 @@ void UOutpostCampaignSite::Pack()
 {
     if (Retired) return;
     Retired=true;
+    if (GetWorld()) GetWorld()->GetTimerManager().ClearTimer(SettlementTimer);
+    if (Shell) Shell->Retire();
+    if (GetOwner()) OutpostRetireLadders(*GetOwner());
     if (IsValid(Display) && Display->GetOwner()==GetOwner())
     {
         Display->SetActorHiddenInGame(true);

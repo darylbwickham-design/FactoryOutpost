@@ -39,7 +39,7 @@ bool UOutpostFacilityLibrary::ValidateFacilityOverrides(AFGBuildableTradingPost*
         TArray<UFGPowerConnectionComponent*> Wires;
         Child.Value->GetComponents(Wires);
         for (const auto* Wire : Wires)
-            if (Wire->GetNumConnections() > 0) Errors.Add(TEXT("Disconnect facility power before disabling it."));
+            if (Wire->GetNumConnections()>0 || Wire->GetNumHiddenConnections()>0) Errors.Add(TEXT("Disconnect facility power before disabling it."));
     }
     return Errors.IsEmpty();
 }
@@ -63,9 +63,14 @@ void UOutpostFacilityLibrary::RefreshFacilityPresentation(AFGBuildableTradingPos
     const bool HasOverrides = Children.ContainsByPredicate([&](const auto& Child)
         { return Child.Value && (!Profile->IsFeatureEnabled(Child.Key) || Child.Value->Tags.Contains(DisabledTag)); });
     if (!HasOverrides) return;
+    bool Restored=false;
     for (const auto& Child : Children)
     {
-        if (!Child.Value || !Child.Value->Tags.Contains(DisabledTag)) continue;
+        if (!Child.Value || !Child.Value->Tags.Contains(DisabledTag) || !Profile->IsFeatureEnabled(Child.Key)) continue;
+        Restored=true;
+        TInlineComponentArray<UFGPowerConnectionComponent*> Power(Child.Value);
+        for (auto* Wire:Power)
+            if (Wire->ComponentTags.Remove(DisabledTag) && !Wire->IsRegistered()) Wire->RegisterComponent();
         // Restore the state we changed, then let native upgrade visibility resolve again.
         Child.Value->SetBuildableHiddenInGame(Child.Value->Tags.Contains(HiddenTag));
         Child.Value->SetActorEnableCollision(Child.Value->Tags.Contains(CollisionTag));
@@ -77,10 +82,23 @@ void UOutpostFacilityLibrary::RefreshFacilityPresentation(AFGBuildableTradingPos
         Child.Value->Tags.Remove(CollisionTag);
         Child.Value->Tags.Remove(PausedTag);
     }
-    Hub->UpdateSubBuildingsVisibility();
+    if (Restored) Hub->UpdateSubBuildingsVisibility();
     for (const auto& Child : Children)
     {
         if (!Child.Value || Profile->IsFeatureEnabled(Child.Key)) continue;
+        if (Child.Value->Tags.Contains(DisabledTag))
+        {
+            if (!Child.Value->IsHidden()) Child.Value->SetBuildableHiddenInGame(true);
+            if (Child.Value->GetActorEnableCollision()) Child.Value->SetActorEnableCollision(false);
+            continue;
+        }
+        TInlineComponentArray<UFGPowerConnectionComponent*> Power(Child.Value);
+        for (auto* Wire:Power)
+            if (Wire->IsRegistered() && !Wire->GetNumConnections() && !Wire->GetNumHiddenConnections())
+            {
+                Wire->ComponentTags.AddUnique(DisabledTag);
+                Wire->UnregisterComponent();
+            }
         Child.Value->Tags.AddUnique(DisabledTag);
         if (Child.Value->IsHidden()) Child.Value->Tags.AddUnique(HiddenTag);
         if (Child.Value->GetActorEnableCollision()) Child.Value->Tags.AddUnique(CollisionTag);

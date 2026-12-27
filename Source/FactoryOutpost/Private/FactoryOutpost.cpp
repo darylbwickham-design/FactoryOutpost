@@ -16,6 +16,9 @@
 #include "Creature/Enemy/FGCrabHatcher.h"
 #include "OutpostPreviewComponent.h"
 #include "OutpostWorldState.h"
+#include "OutpostProvider.h"
+#include "FGUseableInterface.h"
+#include "FGCharacterPlayer.h"
 #include "Hologram/FGBuildableHologram.h"
 #include "Buildables/FGBuildableTradingPost.h"
 #include "Buildables/FGBuildableFoundation.h"
@@ -50,11 +53,14 @@ public:
                 const auto* State=AOutpostWorldState::Get(Preview);
                 const bool TerrainFits=!Platform || UOutpostLayoutLibrary::FitPlatformToTerrain(*Preview,
                     State?State->GetBuildingProfile():nullptr, !Preview->IsHologramLocked());
-                UOutpostPreviewComponent::Refresh(Hologram);
+                // Set clearance before native validation and colour the ghost from the
+                // result of this pass, including server-side validation.
+                UOutpostPreviewComponent::Prepare(Hologram);
                 if (!TerrainFits)
                 {
                     Scope(Hologram,Inventory);
                     Preview->AddConstructDisqualifier(UFGCDInvalidPlacement::StaticClass());
+                    UOutpostPreviewComponent::Refresh(Hologram);
                     return;
                 }
                 bool Supported=Dock!=nullptr;
@@ -89,6 +95,8 @@ public:
                     Preview->SetNeedsValidFloor(Required);
                     ClearStockFloor();
                 }
+                else Scope(Hologram,Inventory);
+                UOutpostPreviewComponent::Refresh(Hologram);
             });
         CommitDismantleHook = SUBSCRIBE_METHOD(IFGDismantleInterface::Execute_Dismantle,
             [](auto& Scope, UObject* Target)
@@ -105,10 +113,32 @@ public:
                 if (const auto* Hub=Cast<AFGBuildableTradingPost>(Target))
                     UOutpostCarrierComponent::IncludeDockedRift(Hub,Children);
             });
+        UseHook=SUBSCRIBE_METHOD(IFGUseableInterface::Execute_OnUse,
+            [](auto& Scope,UObject* Object,AFGCharacterPlayer* Player,const FUseState& Use)
+            {
+                auto* Desk=Cast<AFGBuildableHubTerminal>(Object);
+                AActor* Owner=Desk?static_cast<AActor*>(Desk->GetTradingPost()):static_cast<AActor*>(Cast<AFGBuildableSpaceElevator>(Object));
+                if (!IsValid(Owner) || !Owner->FindComponentByClass<UOutpostCarrierComponent>()) return;
+                const auto Policy=UOutpostProviderLibrary::Control(Owner,Desk!=nullptr);
+                if (Policy==EOutpostControl::Native) return;
+                Scope.Cancel();
+                auto* State=AOutpostWorldState::Get(Owner);
+                if (Policy!=EOutpostControl::Provider || !State || !State->SupportsWorldPlan() || !IsValid(Player)) return;
+                const auto Frame=FTransform(FVector(0,0,135.))*Owner->GetActorTransform();
+                if (AOutpostCampaignFoundation::TargetTerminal(Cast<APlayerController>(Player->GetController()),Frame,true)==(Desk?1:2))
+                    State->OnTerminalUsed.Broadcast(Player,Owner,Desk!=nullptr);
+            });
+        LaunchHook=SUBSCRIBE_METHOD(AFGBuildableSpaceElevator::StartSpaceElevatorUpgradeTimer,
+            [](auto& Scope,AFGBuildableSpaceElevator* Elevator,float Duration)
+            {
+                if (Elevator->FindComponentByClass<UOutpostCarrierComponent>() &&
+                    UOutpostProviderLibrary::Control(Elevator,false)!=EOutpostControl::Native) Scope.Cancel();
+            });
         ManualPaymentHook = SUBSCRIBE_METHOD(AFGBuildableSpaceElevator::PayOffFromInventory,
             [](auto& Scope, AFGBuildableSpaceElevator* Elevator, UFGInventoryComponent* Inventory, int32 Slot)
             {
                 const auto* Carrier = Elevator->FindComponentByClass<UOutpostCarrierComponent>();
+                if (Carrier && UOutpostProviderLibrary::Control(Elevator,false)!=EOutpostControl::Native) { Scope.Cancel(); return; }
                 if (Carrier && !Carrier->IsFeatureEnabled(EOutpostFeature::ManualDelivery)
                     && !(Carrier->IsLinkedDeliveryInProgress() && Carrier->IsFeatureEnabled(EOutpostFeature::LinkedStorage))) Scope.Cancel();
             });
@@ -174,6 +204,8 @@ public:
         UNSUBSCRIBE_METHOD(UFGOutlineComponent::ShowOutline,RiftOutlineHook);
         UNSUBSCRIBE_METHOD(IFGDismantleInterface::Execute_GetChildDismantleActors,PackHook);
         UNSUBSCRIBE_METHOD(AFGBuildableSpaceElevator::PayOffFromInventory, ManualPaymentHook);
+        UNSUBSCRIBE_METHOD(AFGBuildableSpaceElevator::StartSpaceElevatorUpgradeTimer,LaunchHook);
+        UNSUBSCRIBE_METHOD(IFGUseableInterface::Execute_OnUse,UseHook);
 #endif
     }
 private:
@@ -207,7 +239,7 @@ private:
         if (Nearest) Nearest->PreviewPhase(Pressed);
     }
     FDelegateHandle CommitDismantleHook, PhaseInputHandle, TeardownHandle;
-    FDelegateHandle ManualPaymentHook;
+    FDelegateHandle ManualPaymentHook,UseHook,LaunchHook;
     FDelegateHandle PreviewHook,PackHook,WildlifeHook,RiftOutlineHook;
 };
 IMPLEMENT_MODULE(FFactoryOutpostModule, FactoryOutpost)

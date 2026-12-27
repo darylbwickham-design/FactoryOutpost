@@ -15,6 +15,7 @@ class UOutpostPreviewComponent : public UActorComponent
 public:
     static bool IsOutpostPreview(const AFGHologram* Hologram);
     static AFGBuildableTradingPost* DockTarget(const AFGHologram* Hologram);
+    static void Prepare(AFGHologram* Hologram);
     static void Refresh(AFGHologram* Hologram);
 private:
     void Update();

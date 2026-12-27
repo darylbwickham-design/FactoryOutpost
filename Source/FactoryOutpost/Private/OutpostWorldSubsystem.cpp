@@ -1,5 +1,8 @@
 #include "OutpostWorldSubsystem.h"
 #include "OutpostWorldState.h"
+#include "OutpostHullComponent.h"
+#include "OutpostDeckGeometry.h"
+#include "OutpostProvider.h"
 #include "OutpostCampaignSite.h"
 #include "OutpostCampaignFoundation.h"
 #include "Buildables/FGBuildableTradingPost.h"
@@ -130,7 +133,10 @@ void UOutpostWorldSubsystem::OnWorldBeginPlay(UWorld& InWorld)
     if (FPluginModuleLoader::ShouldLoadModulesForWorld(&InWorld)
         && !FPluginModuleLoader::IsMainMenuWorld(&InWorld)
         && !FParse::Param(FCommandLine::Get(),TEXT("FactoryOutpostNativeControl")))
-        InstallNativeBuildingReplacements();
+    {
+        if (InWorld.GetNetMode()!=NM_DedicatedServer)
+            InWorld.GetTimerManager().SetTimer(HudBindTimer,this,&UOutpostWorldSubsystem::BindMilestoneHud,2.f,true,.2f);
+    }
     if (FParse::Param(FCommandLine::Get(), TEXT("FactoryOutpostProbe")))
     {
         if (InWorld.GetNetMode()==NM_DedicatedServer && FParse::Param(FCommandLine::Get(),TEXT("FactoryOutpostNativeFixture")))
@@ -153,6 +159,7 @@ void UOutpostWorldSubsystem::OnWorldBeginPlay(UWorld& InWorld)
 
 void UOutpostWorldSubsystem::Deinitialize()
 {
+    ReleaseMilestoneHud();
     if (auto* World = GetWorld())
     {
         World->GetTimerManager().ClearTimer(ProbeTimer);
@@ -182,14 +189,17 @@ void UOutpostWorldSubsystem::Deinitialize()
     Super::Deinitialize();
 }
 
-void UOutpostWorldSubsystem::InstallNativeBuildingReplacements()
+bool UOutpostWorldSubsystem::InstallNativeBuildingReplacements()
 {
+    if (!ReplacedDescriptors.IsEmpty()) return true;
+    if (FParse::Param(FCommandLine::Get(),TEXT("FactoryOutpostNativeControl"))
+        || FPluginModuleLoader::IsMainMenuWorld(GetWorld()) || !FPluginModuleLoader::ShouldLoadModulesForWorld(GetWorld())) return true;
     const auto* State=AOutpostWorldState::Get(this);
-    if (!State||!State->SupportsWorldPlan()||UOutpostCampaignSite::HasRecipeProvider(this)) return;
+    if (!State||!State->SupportsWorldPlan()||UOutpostCampaignSite::HasRecipeProvider(this)) return false;
     if (!AOutpostDisplay::HasRigSource())
     {
         UE_LOG(LogFactoryOutpost,Warning,TEXT("Standalone rig unavailable; native building descriptors retained."));
-        return;
+        return false;
     }
     const TCHAR* Recipes[]={
         TEXT("/Game/FactoryGame/Recipes/Buildings/Recipe_TradingPost.Recipe_TradingPost_C"),
@@ -199,21 +209,21 @@ void UOutpostWorldSubsystem::InstallNativeBuildingReplacements()
         TEXT("/FactoryOutpost/Buildings/Build_Rift.Build_Rift_C")};
     UClass* Descriptors[2]={}; UClass* Originals[2]={}; UClass* Replacements[2]={};
     const auto* Field=FindFProperty<FClassProperty>(UFGBuildingDescriptor::StaticClass(),TEXT("mBuildableClass"));
-    if (!Field) return;
+    if (!Field) return false;
     for (int32 I=0;I<2;++I)
     {
         auto* Recipe=LoadClass<UFGRecipe>(nullptr,Recipes[I]);
         Replacements[I]=LoadClass<AFGBuildable>(nullptr,Classes[I]);
-        if (!Recipe || !Replacements[I]) return;
+        if (!Recipe || !Replacements[I]) return false;
         const auto Products=UFGRecipe::GetProducts(Recipe);
-        if (Products.Num()!=1 || !Products[0].ItemClass || !Products[0].ItemClass->IsChildOf(UFGBuildingDescriptor::StaticClass())) return;
+        if (Products.Num()!=1 || !Products[0].ItemClass || !Products[0].ItemClass->IsChildOf(UFGBuildingDescriptor::StaticClass())) return false;
         Descriptors[I]=Products[0].ItemClass.Get();
         Originals[I]=Cast<UClass>(Field->GetObjectPropertyValue_InContainer(Descriptors[I]->GetDefaultObject()));
         // Reject another replacement owner rather than choosing by load order.
         if (!Originals[I] || Replacements[I]->GetSuperClass()!=Originals[I])
         {
             UE_LOG(LogFactoryOutpost,Error,TEXT("Building descriptor already has another replacement: %s"),*GetPathNameSafe(Originals[I]));
-            return;
+            return false;
         }
     }
     // The Rift alone gets the centre socket. Keep the original elevator recipe, native
@@ -258,6 +268,7 @@ void UOutpostWorldSubsystem::InstallNativeBuildingReplacements()
     }
     // Retain the original recipe and item descriptor identities, costs and unlocks.
     UE_LOG(LogFactoryOutpost,Display,TEXT("Native HUB and elevator descriptors now construct Outpost/Rift; recipe identities retained."));
+    return true;
 }
 
 FString UOutpostWorldSubsystem::CaptureNativeBuildings()
@@ -364,7 +375,13 @@ FString UOutpostWorldSubsystem::CaptureNativeBuildings()
             const int32 BuildingCount=CampaignTerrain||FParse::Param(FCommandLine::Get(),TEXT("FactoryOutpostHubFixture"))?1:2;
             for (int32 I = 0; I < BuildingCount; ++I)
             {
-                UClass* Recipe = LoadClass<UFGRecipe>(nullptr, CampaignTerrain?TEXT("/Script/Highwater.HWPlaceOutpost"):NativeRecipes[I]);
+                FString FixtureRecipe;
+                if (CampaignTerrain && !FParse::Value(FCommandLine::Get(),TEXT("FactoryOutpostFixtureRecipe="),FixtureRecipe))
+                {
+                    UE_LOG(LogFactoryOutpost,Warning,TEXT("Supply the selected provider's fixture recipe class."));
+                    return FString();
+                }
+                UClass* Recipe=LoadClass<UFGRecipe>(nullptr,CampaignTerrain?*FixtureRecipe:NativeRecipes[I]);
                 if (!Recipe) continue;
                 FVector Position = Origin + FVector(3000.f + I * 15000.f, 0.f, 0.f);
                 if (CarrierFixture && !FParse::Param(FCommandLine::Get(),TEXT("FactoryOutpostGroundFixture")))
@@ -386,6 +403,40 @@ FString UOutpostWorldSubsystem::CaptureNativeBuildings()
     auto Report = MakeShared<FJsonObject>();
     Report->SetStringField(TEXT("world"), World->GetName());
     Report->SetNumberField(TEXT("netMode"), int32(World->GetNetMode()));
+    Report->SetStringField(TEXT("profileFingerprint"),UOutpostProviderLibrary::ActiveFingerprint(this));
+    TArray<TSharedPtr<FJsonValue>> Hulls;
+    if (const auto* State=AOutpostWorldState::Get(this))
+        for (const auto& Site:State->GetSites())
+        {
+            AActor* Actor=Site.Foundation?static_cast<AActor*>(Site.Foundation.Get()):static_cast<AActor*>(Site.Rift.Get());
+            if (!IsValid(Actor)) continue;
+            const auto S=Site.Foundation?Site.Foundation->SharedSite->GetSettlement():Site.Visual.Settlement;
+            auto Hull=MakeShared<FJsonObject>();
+            Hull->SetStringField(TEXT("site"),Site.Id.ToString());
+            Hull->SetNumberField(TEXT("pose"),S.Installed);
+            Hull->SetNumberField(TEXT("revision"),S.Revision);
+            Hull->SetNumberField(TEXT("pending"),S.Pending);
+            Hull->SetStringField(TEXT("blocker"),S.Obstruction);
+            TInlineComponentArray<UOutpostHullComponent*> Bodies(Actor);
+            Hull->SetNumberField(TEXT("bodies"),Bodies.Num());
+            const FTransform Deck=OutpostDeckFrame(*Actor);
+            auto Trace=[&](FVector From,FVector To)
+            {
+                for (auto* Body:Bodies)
+                {
+                    FHitResult Hit;
+                    if (Body->LineTraceComponent(Hit,Deck.TransformPosition(From),Deck.TransformPosition(To),
+                        FCollisionQueryParams(SCENE_QUERY_STAT(OutpostProbeHull),false))) return true;
+                }
+                return false;
+            };
+            Hull->SetBoolField(TEXT("drum"),Trace(FVector(900,0,100),FVector(0,0,100)));
+            Hull->SetBoolField(TEXT("boreBlocked"),Trace(FVector(0,0,15000),FVector(0,0,40)));
+            Hull->SetBoolField(TEXT("crownGapBlocked"),Trace(FVector(2300,0,19000),FVector(0,0,19000)));
+            Hull->SetBoolField(TEXT("upperFin"),Trace(FVector(1100,-1905,21000),FVector(0,0,21000)));
+            Hulls.Add(MakeShared<FJsonValueObject>(Hull));
+        }
+    Report->SetArrayField(TEXT("settledRifts"),Hulls);
     Report->SetNumberField(TEXT("time"), World->GetTimeSeconds());
     if (World->GetNetMode()==NM_DedicatedServer)
         if (const auto* Settings=UFGGameUserSettings::GetFGGameUserSettings())

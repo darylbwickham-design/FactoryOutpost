@@ -65,6 +65,7 @@ TArray<FOutpostDeckPart> OutpostDeckParts(const AActor& Owner, const FTransform&
     }
     if (Hub)
     {
+        OutpostEntrances(Owner,Deck,&Result);
         int32 Serial=0;
         auto Add=[&](const TCHAR* Path,FVector P,FVector Scale,double Yaw,int32 Kind)
         {
@@ -80,11 +81,13 @@ TArray<FOutpostDeckPart> OutpostDeckParts(const AActor& Owner, const FTransform&
         for (double X:{-362.,362.}) for (double Y:{738.,1250.})
         {
             FVector P=Pad.TransformPosition(FVector(X,Y,-883.));
-            const FVector Start=Deck.TransformPosition(P);
+            const FVector Start=Deck.TransformPosition(FVector(P.X,P.Y,12.));
             FHitResult Hit;
             if (!World->LineTraceSingleByChannel(Hit,Start,Start-FVector(0,0,50000),ECC_Visibility,Query)) continue;
-            Add(TEXT("/FactoryOutpost/Works/SM_R10_Jack_1af6e34fd.SM_R10_Jack_1af6e34fd"),P,FVector(1.75,1.75,(Hit.Distance+6.)/100.),150.,9);
-            P.Z-=Hit.Distance+6.;
+            const double Stretch=Deck.TransformPosition(P).Z-Hit.ImpactPoint.Z+6.;
+            if (Stretch<=0.) continue;
+            Add(TEXT("/FactoryOutpost/Works/SM_R10_Jack_1af6e34fd.SM_R10_Jack_1af6e34fd"),P,FVector(1.75,1.75,Stretch/100.),150.,9);
+            P.Z-=Stretch;
             Add(TEXT("/FactoryOutpost/Works/SM_R10_Shoe_02eea5631.SM_R10_Shoe_02eea5631"),P,FVector(1.6,1.6,1.),150.,9);
         }
     }

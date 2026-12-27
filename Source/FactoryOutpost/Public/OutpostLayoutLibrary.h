@@ -28,6 +28,11 @@ public:
     static FTransform ToWorld(const FOutpostAnchor& Anchor, const FTransform& Deck);
     UFUNCTION(BlueprintPure, Category="Factory Outpost|Layout")
     static TArray<FFGClearanceData> GetBuildingClearance(bool Hub, const class UOutpostProfile* Profile);
+    // Deck-local box frames, with half-extents in scale (cm).
+    UFUNCTION(BlueprintPure, Category="Factory Outpost|Layout")
+    static TArray<FTransform> GetSettledBoxes(int32 Pose);
+    UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category="Factory Outpost|Layout")
+    static bool CanSettle(AActor* Installation,int32 Pose,FString& Reason);
     static bool FitPlatformToTerrain(AActor& Preview, const UOutpostProfile* Profile, bool AllowMove);
     static int32 GetMotionStageCount();
     static float GetMotionEnd(int32 Stage);

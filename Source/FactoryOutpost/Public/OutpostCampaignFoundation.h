@@ -41,6 +41,7 @@ protected:
 private:
     void RefreshWildlife();
     FTimerHandle WildlifeTimer;
+    bool RetiringPlatform=false;
 };
 
 UCLASS(Transient)

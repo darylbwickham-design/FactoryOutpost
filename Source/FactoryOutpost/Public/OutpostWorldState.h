@@ -7,6 +7,8 @@
 #include "FactoryCapabilities.h"
 #include "FactoryWorldPlan.h"
 #include "FactoryActorBinding.h"
+#include "OutpostSettlement.h"
+#include "OutpostProviderRegistry.h"
 #include "OutpostWorldState.generated.h"
 
 class AFGBuildableTradingPost;
@@ -50,6 +52,7 @@ USTRUCT(BlueprintType)
 struct FACTORYOUTPOST_API FOutpostVisualState
 {
     GENERATED_BODY()
+    UPROPERTY(BlueprintReadOnly, SaveGame) FOutpostSettlement Settlement;
     UPROPERTY(BlueprintReadOnly, SaveGame) int32 FromStage = 0;
     UPROPERTY(BlueprintReadOnly, SaveGame) int32 ToStage = 0;
     UPROPERTY(BlueprintReadOnly, SaveGame) int64 Serial = 0;
@@ -80,6 +83,7 @@ struct FACTORYOUTPOST_API FOutpostSiteState
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOutpostNativePhaseCommitted, int64, Serial, UFGGamePhase*, Phase);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE(FOutpostWorldSettingsChanged);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_ThreeParams(FOutpostTerminalUsed, AFGCharacterPlayer*, Player, AActor*, SiteOwner, bool, Hub);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOutpostOrderCommitted, FName, OrderId, FGuid, SiteId);
 
 // Server-owned world options and stable site identities. Native actors retain all native balances.
@@ -89,6 +93,8 @@ class FACTORYOUTPOST_API AOutpostWorldState : public AModSubsystem, public IFGSa
     GENERATED_BODY()
 public:
     AOutpostWorldState();
+    UFUNCTION(NetMulticast, Reliable)
+    void MulticastLandedGift(class AFGFallingGiftBundle* Gift, FVector Location);
     virtual void BeginPlay() override;
     bool SupportsWorldPlan() const;
     bool ValidateSavedSites(bool bAllowLegacy, FString& Error) const;
@@ -130,6 +136,7 @@ public:
     bool SubmitOrder(FName OrderId, class AFGCharacterPlayer* Player, TArray<FString>& Errors);
     UFUNCTION(BlueprintPure, Category="Factory Outpost|Progress")
     TArray<FName> GetCompletedOrders() const { return CompletedOrders; }
+    UPROPERTY(BlueprintAssignable) FOutpostTerminalUsed OnTerminalUsed;
     UPROPERTY(BlueprintAssignable) FOutpostOrderCommitted OnOrderCommitted;
 
     UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category="Factory Outpost|Site")
@@ -137,6 +144,7 @@ public:
 
     UFUNCTION(BlueprintPure, Category="Factory Outpost|Site")
     TArray<FOutpostSiteState> GetSites() const { return Sites; }
+    void ReconcileRift(class UOutpostCarrierComponent& Carrier);
     void BeginRiftDeployment(AFGBuildableSpaceElevator* Rift);
     const FOutpostVisualState* FindRiftVisual(const AFGBuildableSpaceElevator* Rift) const;
     UFUNCTION(BlueprintCallable, Category="Factory Outpost|Sockets")
@@ -165,7 +173,15 @@ public:
 protected:
     virtual void Init() override;
 private:
-    UPROPERTY(Replicated, SaveGame) FFactoryPlanStamp BoundPlan;
+    friend class UOutpostProviderRegistry;
+    bool ActivateProvider(FString& Error);
+    bool BindProvider(FString& Error);
+    void RefuseBinding(const FString& Error);
+    bool Started=false;
+    bool BindingFailed=false;
+    UPROPERTY(ReplicatedUsing=RulesReplicated, SaveGame) FOutpostProfileState ProviderState;
+    UPROPERTY(ReplicatedUsing=RulesReplicated, SaveGame) FString ProfileFingerprint;
+    UPROPERTY(ReplicatedUsing=RulesReplicated, SaveGame) FFactoryPlanStamp BoundPlan;
     void Refresh();
     FOutpostSiteState& FindOrCreateCarrierSite(AFGBuildableTradingPost* Hub, AFGBuildableSpaceElevator* Rift);
     void ReconcileSiteActors(FOutpostSiteState& Site);
@@ -187,8 +203,10 @@ private:
     {
         TWeakObjectPtr<class UFGRecipe> Recipe;
         TArray<FItemAmount> Cost;
+        TArray<FItemAmount> Written;
     };
     TArray<FRecipeCostSnapshot> OriginalConstructionBills;
+    TMap<UClass*,int32> AppliedTiers;
     void UpdateNativeBills();
     void UpdateSchematicTiers();
     void CollectLinkedDelivery(FOutpostSiteState& Site);
@@ -207,6 +225,7 @@ private:
     UPROPERTY(Transient) TMap<TObjectPtr<UClass>, int32> OriginalSchematicTiers;
     // Stored separately because nested arrays are unsupported by UHT maps.
     UPROPERTY(Transient) TArray<FOutpostPhaseBill> OriginalPhaseBills;
+    UPROPERTY(Transient) TArray<FOutpostPhaseBill> WrittenPhaseBills;
     bool SubmittingOrder = false;
     UPROPERTY(SaveGame) TObjectPtr<UFGGamePhase> LastNativePhase;
     UPROPERTY(SaveGame) TArray<TObjectPtr<UFGGamePhase>> CommittedNativePhases;
@@ -227,4 +246,5 @@ private:
     FTimerHandle RefreshTimer;
     bool PhaseDelegateBound = false;
     bool ApplyingRules = false;
+    bool PreparingProvider = false;
 };

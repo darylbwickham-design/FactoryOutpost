@@ -1,5 +1,6 @@
 #include "OutpostCampaignFoundation.h"
 #include "OutpostCampaignSite.h"
+#include "OutpostProvider.h"
 #include "OutpostLayoutLibrary.h"
 #include "OutpostMountHost.h"
 #include "OutpostWorldState.h"
@@ -37,7 +38,7 @@ AOutpostCampaignFoundation::AOutpostCampaignFoundation()
  SharedSite=CreateDefaultSubobject<UOutpostCampaignSite>(TEXT("CombinedOutpost"));
  ConstructorHelpers::FObjectFinder<UStaticMesh> Deck(UOutpostCampaignSite::DeckAsset());
  Model->SetStaticMesh(Deck.Object);
- Model->SetRelativeLocation(FVector(0,0,OutpostSiteFootprint::DeckRise));
+ Model->SetRelativeLocation(FVector(0,0,OutpostSiteFootprint::DeckRise+55.));
  Model->SetCollisionProfileName(TEXT("NoCollision"));
  LandingMesh=Model;
  DeckFrame=CreateDefaultSubobject<USceneComponent>(TEXT("AssemblyOrigin"));
@@ -69,7 +70,11 @@ void AOutpostCampaignFoundation::BeginPlay()
  // Native HUB starts take priority over the initial landing zone. Leave
  // explicit personal respawn points and blocked-start selection to the game.
  // Recreate these transient children on load and retire them with the deck.
- if(HasAuthority()){
+ const auto* WorldRules=AOutpostWorldState::Get(this);
+ const auto* Definition=UOutpostProviderLibrary::Active(this);
+ const auto* Hardware=Definition&&Definition->Building?Definition->Building.Get():
+     (WorldRules?WorldRules->GetBuildingProfile():nullptr);
+ if(HasAuthority()&&(!Hardware||Hardware->IsFeatureEnabled(EOutpostFeature::Respawn))){
   for(double Y:{-360.,-120.,120.,360.}){
    auto* Berth=NewObject<UChildActorComponent>(this,NAME_None,RF_Transient);
    Berth->SetupAttachment(DeckFrame);
@@ -82,6 +87,7 @@ void AOutpostCampaignFoundation::BeginPlay()
  // collision. Recreate a flat Build Gun target on every load, including old saves.
 
  for(const auto& Slot:UOutpostLayoutLibrary::GetWorkshopAnchors()){
+  if (Hardware && !Hardware->IsPadEnabled(Slot.Id)) continue;
   auto* Pad=NewObject<UBoxComponent>(this,NAME_None,RF_Transient);
   Pad->SetupAttachment(DeckFrame);
   Pad->SetRelativeLocation(Slot.LocalTransform.GetLocation()-FVector(0,0,3));
@@ -132,7 +138,8 @@ void AOutpostCampaignFoundation::RefreshWildlife()
 
 void AOutpostCampaignFoundation::RetirePlatform()
 {
- if(SharedSite->IsRetired())return;
+ if(RetiringPlatform)return;
+ RetiringPlatform=true;
  SharedSite->Pack();
  if (auto* State = AOutpostWorldState::Get(this)) State->RetireMountSite(this);
  auto* World=GetWorld();
@@ -151,7 +158,8 @@ void AOutpostCampaignFoundation::RetirePlatform()
 
 void AOutpostCampaignFoundation::EndPlay(const EEndPlayReason::Type Reason)
 {
- RetirePlatform();
+ if (Reason==EEndPlayReason::Destroyed) RetirePlatform();
+ else { GetWorldTimerManager().ClearTimer(WildlifeTimer); SharedSite->Pack(); }
  Super::EndPlay(Reason);
 }
 
@@ -199,7 +207,10 @@ const FOutpostAnchor* AOutpostCampaignFoundation::HitPad(const FHitResult& Hit,F
  if(!Foundation&&Hit.GetComponent())Foundation=Cast<AOutpostCampaignFoundation>(Hit.GetComponent()->GetOwner());
  if(!Foundation||!Foundation->DeckFrame||Foundation->IsActorBeingDestroyed())return nullptr;
  Deck=Foundation->DeckFrame->GetComponentTransform();
- return FindPad(Deck.InverseTransformPosition(Hit.ImpactPoint),135.,18.);
+ const auto* Pad=FindPad(Deck.InverseTransformPosition(Hit.ImpactPoint),135.,18.);
+ const auto* State=AOutpostWorldState::Get(Foundation);
+ if(Pad && State && State->GetBuildingProfile() && !State->GetBuildingProfile()->IsPadEnabled(Pad->Id)) return nullptr;
+ return Pad;
 }
 bool AOutpostCampaignFoundation::SnapWorkshop(AActor* Ghost,const FHitResult& Hit)
 {
@@ -279,6 +290,8 @@ void AOutpostCampaignFoundation::InstallBurners(AActor* SiteOwner,const FTransfo
  TArray<TObjectPtr<AFGBuildableGeneratorFuel>>& Saved,int32 Count)
 {
  if(!IsValid(SiteOwner)||!SiteOwner->HasAuthority()||!IsValid(Hub))return;
+ if(const auto* Rules=AOutpostWorldState::Get(SiteOwner))
+  if(const auto* Profile=Rules->GetBuildingProfile();Profile&&!Profile->IsFeatureEnabled(EOutpostFeature::BiomassPower))return;
  if(Saved.Num()<Count)Saved.SetNum(Count);
  if(Saved.IsEmpty())return;
  auto* World=SiteOwner->GetWorld();

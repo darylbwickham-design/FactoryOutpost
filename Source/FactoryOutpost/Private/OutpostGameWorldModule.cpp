@@ -1,4 +1,6 @@
 #include "OutpostGameWorldModule.h"
+#include "OutpostProvider.h"
+#include "OutpostProviderRegistry.h"
 #include "OutpostWorldState.h"
 #include "OutpostSettingsRemoteCall.h"
 #include "FactoryWorldPlan.h"
@@ -28,9 +30,15 @@ void UOutpostGameWorldModule::DispatchLifecycleEvent(ELifecyclePhase Phase)
         auto& Rift = Provider.Definitions.AddDefaulted_GetRef();
         Rift.Id = TEXT("FactoryOutpost.Layout.Rift");
         Rift.bEntry = true;
+        // Legacy v1 plan identity. The stamp hashes these values. The actual
+        // pose-dependent obstruction is exposed separately by GetSettledBoxes.
         Rift.Bounds = FBox(FVector(-4000., -4000., -500.), FVector(4000., 4000., 20000.));
         for (const auto& Port : UOutpostLayoutLibrary::GetConveyorAnchors(100.f)) Rift.PhysicalPorts.Add(Port.Id);
-        Coordinator->RegisterProvider(Provider, Error);
+        if (Coordinator->RegisterProvider(Provider, Error))
+        {
+            UOutpostProviderLibrary::Collect(*GetWorld());
+            GetWorld()->GetSubsystem<UOutpostProviderRegistry>()->Collect(Error);
+        }
     }
     if (Coordinator && Phase == ELifecyclePhase::INITIALIZATION &&
         Coordinator->Freeze(UFactoryWorldPlan::StartupSelection(), Error)) Coordinator->Apply(nullptr, Error);

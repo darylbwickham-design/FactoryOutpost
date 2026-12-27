@@ -36,6 +36,11 @@ public:
 private:
     UPROPERTY() TObjectPtr<USceneComponent> Frame;
     TUniquePtr<FLanceRuntime,FOutpostRigDeleter> Rig;
+    bool FinishPreparation();
+    UPROPERTY(Transient) TObjectPtr<class UInstancedStaticMeshComponent> LoadingShell;
+    float PendingSeconds=0.f;
+    double PreparationStart=0.;
+    bool Preparing=false;
     float MotionFrom = 0.f;
     float MotionTo = 0.f;
     float MotionElapsed = 0.f;

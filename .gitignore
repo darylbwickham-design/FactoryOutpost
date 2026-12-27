@@ -1,0 +1,9 @@
+/.qa/
+/Binaries/
+/Intermediate/
+/Saved/
+/DerivedDataCache/
+/Content/Lance.bin
+/Content/Lance.bin.partial
+__pycache__/
+*.pyc

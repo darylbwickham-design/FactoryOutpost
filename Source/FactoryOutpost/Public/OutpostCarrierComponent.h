@@ -30,12 +30,16 @@ public:
     void RefreshFromSettings();
     void BeginDismantle();
     bool PreviewPhase(const struct FKey& Key);
+    bool WasDismantled() const { return Removing && !Unloading; }
     bool IsBeingRemoved() const { return Removing; }
     static bool IsAlignedWithHub(const AActor* Actor, const class AFGBuildableTradingPost* Hub);
     static void IncludeDockedRift(const AFGBuildableTradingPost* Hub, TArray<AActor*>& Children);
 
 private:
     friend class AOutpostWorldState;
+    TSharedPtr<struct FOutpostShell> Shell;
+    FTimerHandle SettlementTimer;
+    void RefreshBody();
     void Refresh();
     void ReleaseRiftDisplay();
     bool BuildPhysicalDeck();
@@ -53,7 +57,13 @@ private:
     FTimerHandle RefreshTimer;
     TSet<TWeakObjectPtr<AActor>> FittedServices;
     bool ModelReady = false;
+    bool PresentationDirty=true;
+    bool LastDocked=false;
+    bool LastComplete=false;
+    TOptional<ECollisionEnabled::Type> SavedShipCollision;
+    double NextDecorCheck=0.;
     bool Removing = false;
+    bool Unloading = false;
     bool InputsFitted = false;
     bool SuppressedMarker = false;
     int32 VisualStage = INDEX_NONE;

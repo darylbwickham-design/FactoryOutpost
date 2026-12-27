@@ -5,7 +5,7 @@
 
 bool UOutpostProfile::IsInputEnabled(FName InputId) const
 {
-    const auto Anchors = UOutpostLayoutLibrary::GetConveyorAnchors(100.f);
+    static const auto Anchors = UOutpostLayoutLibrary::GetConveyorAnchors(100.f);
     if (!Anchors.ContainsByPredicate([&](const auto& Anchor) { return Anchor.Id == InputId; })) return false;
     if (!IsFeatureEnabled(EOutpostFeature::ConveyorInputs)) return false;
     for (const auto& Rule : Inputs)
@@ -24,7 +24,9 @@ bool UOutpostProfile::IsFeatureEnabled(EOutpostFeature Feature) const
 
 bool UOutpostProfile::IsPadEnabled(FName PadId) const
 {
-    if (!IsFeatureEnabled(EOutpostFeature::WorkshopPads)) return false;
+    static const auto Anchors=UOutpostLayoutLibrary::GetWorkshopAnchors();
+    if (!IsFeatureEnabled(EOutpostFeature::WorkshopPads) ||
+        !Anchors.ContainsByPredicate([&](const auto& A){return A.Id==PadId;})) return false;
     const auto* Rule=Pads.FindByPredicate([PadId](const FOutpostPadRule& Entry){return Entry.PadId==PadId;});
     return !Rule || Rule->Enabled;
 }
@@ -40,7 +42,14 @@ bool UOutpostProfile::AcceptsPadOccupant(FName PadId,const AActor* Occupant) con
 
 bool UOutpostProfile::Validate(TArray<FString>& Errors) const
 {
+    return ValidatePolicy(Errors,true);
+}
+
+bool UOutpostProfile::ValidatePolicy(TArray<FString>& Errors,bool RequireNativeDelivery) const
+{
     Errors.Reset();
+    if (Orders.Num()>128 || Tiers.Num()>1024 || Inputs.Num()>6 || Pads.Num()>12 || Features.Num()>17)
+    { Errors.Add(TEXT("Profile exceeds the supported hardware or progression limits.")); return false; }
     if (Id.IsNone()) Errors.Add(TEXT("Profile needs a stable ID."));
     if (ApiVersion != 1) Errors.Add(TEXT("Unsupported profile API version."));
     if (DefinitionVersion < 1) Errors.Add(TEXT("Profile definition version must be positive."));
@@ -74,7 +83,7 @@ bool UOutpostProfile::Validate(TArray<FString>& Errors) const
     }
     bool AnyInput = false;
     for (const auto& Anchor : Anchors) AnyInput |= IsInputEnabled(Anchor.Id);
-    if (!IsFeatureEnabled(EOutpostFeature::ManualDelivery)
+    if (RequireNativeDelivery && !IsFeatureEnabled(EOutpostFeature::ManualDelivery)
         && !AnyInput
         && !IsFeatureEnabled(EOutpostFeature::LinkedStorage))
         Errors.Add(TEXT("At least one delivery method must remain enabled."));
@@ -136,6 +145,24 @@ bool UOutpostProfile::Validate(TArray<FString>& Errors) const
         if (Order.Id.IsNone() || ById.Contains(Order.Id))
             Errors.Add(TEXT("Orders require unique stable IDs."));
         ById.Add(Order.Id, I);
+        if (Order.Cost.Num()>64 || Order.RequiredSchematics.Num()>128 || Order.RecipeUnlocks.Num()>64 ||
+            Order.Prerequisites.Num()>128 || Order.Unlocks.Num()>64 || Order.Movements.Num()>8)
+            Errors.Add(TEXT("Order exceeds supported limits."));
+        TSet<FSoftObjectPath> SeenGates;
+        for (const auto& Gate:Order.RequiredSchematics)
+        {
+            const auto Path=Gate.ToSoftObjectPath();
+            if (Path.IsNull() || SeenGates.Contains(Path) || Order.Unlocks.Contains(Gate))
+                Errors.Add(TEXT("Invalid, duplicate or self-granted milestone prerequisite."));
+            SeenGates.Add(Path);
+        }
+        TSet<FSoftObjectPath> SeenRecipes;
+        for (const auto& Unlock:Order.RecipeUnlocks)
+        {
+            const auto Path=Unlock.ToSoftObjectPath();
+            if (Path.IsNull() || SeenRecipes.Contains(Path)) Errors.Add(TEXT("Invalid or duplicate recipe reward."));
+            SeenRecipes.Add(Path);
+        }
         TSet<UClass*> Items;
         for (const auto& Amount : Order.Cost)
         {

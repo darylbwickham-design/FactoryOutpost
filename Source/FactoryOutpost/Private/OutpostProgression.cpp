@@ -1,5 +1,10 @@
 #include "OutpostWorldState.h"
 #include "OutpostCampaignSite.h"
+#include "OutpostProvider.h"
+#include "OutpostPolicy.h"
+#include "OutpostCampaignFoundation.h"
+#include "OutpostShell.h"
+#include "FGRecipe.h"
 #include "Algo/AllOf.h"
 #include "Algo/AnyOf.h"
 #include "Resources/FGResourceDescriptor.h"
@@ -43,6 +48,9 @@ static void ValidateProductionDependencies(UWorld* World,const UOutpostProfile& 
                 OrderRewards.Add(Schematic);
                 ForEachUnlockRecipe(Schematic,[&](UClass* Recipe){ ShipmentRecipes.AddUnique(Recipe,Order.Id); });
             }
+    for (const auto& Order:Profile.Orders)
+        for (const auto& Reward:Order.RecipeUnlocks)
+            if (auto* R=Reward.LoadSynchronous()) ShipmentRecipes.AddUnique(R,Order.Id);
     if (const auto* Manager=AFGSchematicManager::Get(World))
     {
         TArray<TSubclassOf<UFGSchematic>> Schematics;
@@ -199,9 +207,10 @@ bool AOutpostWorldState::SetProgression(FName ProviderId, const UOutpostProfile&
     TArray<FString>& Errors, bool bPreview, bool bNotify)
 {
     Errors.Reset();
-    if (UOutpostCampaignSite::HasRecipeProvider(this))
+    const auto* Active=UOutpostProviderLibrary::Active(this);
+    if (!PreparingProvider && ((Active && Active->Progression) || UOutpostCampaignSite::HasRecipeProvider(this) || !SupportsWorldPlan()))
     {
-        Errors.Add(TEXT("This campaign owns its progression. Use its native terminals."));
+        Errors.Add(TEXT("The selected plan owns or has blocked progression."));
         return false;
     }
     if (!HasAuthority() || SaveSchema != 1 || SubmittingOrder || ApplyingRules)
@@ -215,9 +224,13 @@ bool AOutpostWorldState::SetProgression(FName ProviderId, const UOutpostProfile&
         return false;
     }
     if (!Profile.Validate(Errors)) return false;
-    if (!Profile.Orders.IsEmpty() && (!GetBuildingProfile() || !GetBuildingProfile()->IsFeatureEnabled(EOutpostFeature::ManualDelivery)))
+    const auto* Registry=GetWorld()->GetSubsystem<UOutpostProviderRegistry>();
+    const auto* Policy=PreparingProvider && Registry?Registry->Pending.Get():Active;
+    FString DeliveryError;
+    if (!OutpostPolicy::ValidateDelivery(Policy,Profile,GetBuildingProfile() &&
+        GetBuildingProfile()->IsFeatureEnabled(EOutpostFeature::ManualDelivery),CompletedOrders,DeliveryError))
     {
-        Errors.Add(TEXT("Enable manual delivery before applying custom shipments."));
+        Errors.Add(DeliveryError);
         return false;
     }
     TGuardValue<bool> Guard(ApplyingRules, true);
@@ -243,7 +256,9 @@ bool AOutpostWorldState::SetProgression(FName ProviderId, const UOutpostProfile&
             Errors.Add(FString::Printf(TEXT("Unknown milestone %s."), *Assignment.Schematic.ToString()));
         else if (Assignment.Tier > 9 || !FindFProperty<FIntProperty>(UFGSchematic::StaticClass(), TEXT("mTechTier")))
             Errors.Add(TEXT("The assigned milestone tier is unsupported."));
-        else if (Schematics->IsSchematicPurchased(Schematic) && Assignment.Tier!=UFGSchematic::GetTechTier(Schematic))
+        else if (Schematics->IsSchematicPurchased(Schematic) && Assignment.Tier!=UFGSchematic::GetTechTier(Schematic)
+            && !(PreparingProvider && ProgressionSelection.Tiers.ContainsByPredicate([&](const auto& Saved)
+            {return Saved.Schematic==Assignment.Schematic && Saved.Tier==Assignment.Tier;})))
             Errors.Add(FString::Printf(TEXT("Keep the tier of purchased milestone %s."), *Assignment.Schematic.ToString()));
     }
     if (Schematics)
@@ -258,6 +273,14 @@ bool AOutpostWorldState::SetProgression(FName ProviderId, const UOutpostProfile&
     {
         if (Order.Cost.Num()>64 || Order.Prerequisites.Num()>128 || Order.Unlocks.Num()>64 || Order.Movements.Num()>8)
             Errors.Add(FString::Printf(TEXT("Order %s exceeds the definition limits."), *Order.Id.ToString()));
+        if (!Order.RecipeUnlocks.IsEmpty() && (!PreparingProvider || Order.RecipeUnlocks.Num()>64))
+            Errors.Add(TEXT("Direct recipe rewards require a selected typed provider."));
+        for (const auto& Required:Order.RequiredSchematics)
+            if (!Installed.Contains(Required.LoadSynchronous())) Errors.Add(TEXT("Missing prerequisite milestone."));
+        for (const auto& Unlock:Order.RecipeUnlocks)
+            if (!Unlock.LoadSynchronous() || !AFGRecipeManager::Get(GetWorld()) ||
+                !AFGRecipeManager::Get(GetWorld())->GetAllRecipes().Contains(Unlock.Get()))
+                Errors.Add(TEXT("Missing installed recipe reward."));
         TSet<UClass*> SeenUnlocks;
         for (const auto& Unlock : Order.Unlocks)
         {
@@ -306,7 +329,9 @@ void AOutpostWorldState::RestoreSchematicTiers()
 {
     if (const auto* Tier = FindFProperty<FIntProperty>(UFGSchematic::StaticClass(), TEXT("mTechTier")))
         for (const auto& Entry : OriginalSchematicTiers)
-            if (Entry.Key) Tier->SetPropertyValue_InContainer(Entry.Key->GetDefaultObject(), Entry.Value);
+            if (Entry.Key && Tier->GetPropertyValue_InContainer(Entry.Key->GetDefaultObject())==AppliedTiers.FindRef(Entry.Key.Get()))
+                Tier->SetPropertyValue_InContainer(Entry.Key->GetDefaultObject(), Entry.Value);
+    AppliedTiers.Reset();
     OriginalSchematicTiers.Reset();
 }
 
@@ -322,15 +347,17 @@ void AOutpostWorldState::UpdateSchematicTiers()
             auto* Defaults = Class->GetDefaultObject<UFGSchematic>();
             OriginalSchematicTiers.Add(Class, Tier->GetPropertyValue_InContainer(Defaults));
             Tier->SetPropertyValue_InContainer(Defaults, Assignment.Tier);
+            AppliedTiers.Add(Class,Assignment.Tier);
         }
 }
 
 bool AOutpostWorldState::SubmitOrder(FName OrderId, AFGCharacterPlayer* Player, TArray<FString>& Errors)
 {
     Errors.Reset();
-    if (UOutpostCampaignSite::HasRecipeProvider(this))
+    const auto* Active=UOutpostProviderLibrary::Active(this);
+    if (!SupportsWorldPlan() || (UOutpostCampaignSite::HasRecipeProvider(this) && (!Active || !Active->Progression)))
     {
-        Errors.Add(TEXT("Deliver campaign shipments at its native terminals."));
+        Errors.Add(TEXT("This plan does not accept Outpost orders."));
         return false;
     }
     if (!HasAuthority() || SaveSchema != 1 || ApplyingRules || SubmittingOrder || !IsValid(Player)
@@ -368,14 +395,23 @@ bool AOutpostWorldState::SubmitOrder(FName OrderId, AFGCharacterPlayer* Player, 
     }
 
     FGuid DeliverySite;
-    double Closest = FMath::Square(1800.);
+    auto* Controller=Cast<APlayerController>(Player->GetController());
+    if (!Controller || UOutpostProviderLibrary::Control(this,Order->DeliverAtHub)==EOutpostControl::Disabled)
+    { Errors.Add(TEXT("Shipment terminal disabled.")); return false; }
+    double Closest = FMath::Square(650.);
     for (const auto& Site : Sites)
     {
         AActor* Destination = Order->DeliverAtHub ? static_cast<AActor*>(Site.Hub.Get()) : static_cast<AActor*>(Site.Rift.Get());
-        if (!IsValid(Destination)) continue;
-        const auto* Carrier = Destination->FindComponentByClass<UOutpostCarrierComponent>();
-        if (!Carrier) continue;
-        const double Distance = FVector::DistSquared(Player->GetActorLocation(), Carrier->GetDeckFrame().GetLocation());
+        if (!Destination && Site.Foundation) Destination=Site.Foundation;
+        if (!IsValid(Destination) || Destination->IsActorBeingDestroyed()) continue;
+        if (Site.Foundation && (Site.Foundation->SharedSite->IsRetired() ||
+            (!Order->DeliverAtHub && Site.Foundation->SharedSite->GetInstallationStage()<1))) continue;
+        const auto* Carrier=Destination->FindComponentByClass<UOutpostCarrierComponent>();
+        if (!Site.Foundation && (!Carrier || !Carrier->IsModelReady() || Carrier->IsBeingRemoved())) continue;
+        const auto Frame=FTransform(FVector(0,0,135.))*Destination->GetActorTransform();
+        if (AOutpostCampaignFoundation::TargetTerminal(Controller,Frame,true)!=(Order->DeliverAtHub?1:2)) continue;
+        const auto Screen=Frame.TransformPosition(Order->DeliverAtHub?FVector(2181,-356,198):FVector(-3379,-592,193));
+        const double Distance=FVector::DistSquared(Player->GetActorLocation(),Screen);
         if (Distance < Closest)
         {
             Closest = Distance;
@@ -385,8 +421,30 @@ bool AOutpostWorldState::SubmitOrder(FName OrderId, AFGCharacterPlayer* Player, 
     if (!DeliverySite.IsValid())
         Errors.Add(Order->DeliverAtHub ? TEXT("Stand near the Outpost to submit this shipment.") : TEXT("Stand near the Rift to submit this shipment."));
 
+    if (DeliverySite.IsValid() && !Order->Movements.IsEmpty())
+    {
+        const auto* Selected=Sites.FindByPredicate([&](const auto& S){return S.Id==DeliverySite;});
+        AActor* Hardware=Selected?static_cast<AActor*>(Selected->Rift.Get()):nullptr;
+        if (Selected && Selected->Foundation) Hardware=Selected->Foundation;
+        int32 Goal=CustomVisualStage;
+        for (const int32 Motion:Order->Movements) Goal=FMath::Max(Goal,Motion);
+        FString Obstruction;
+        if (Hardware && Goal>CustomVisualStage && !UOutpostLayoutLibrary::CanSettle(Hardware,Goal,Obstruction))
+            Errors.Add(TEXT("Clear the destination before paying: ")+Obstruction);
+    }
     auto* Inventory = Player->GetInventory();
     auto* Schematics = AFGSchematicManager::Get(GetWorld());
+    for (const auto& Required:Order->RequiredSchematics)
+        if (!Schematics || !Required.LoadSynchronous() || !Schematics->IsSchematicPurchased(Required.Get()))
+            Errors.Add(TEXT("Complete the required milestone before delivery."));
+    auto* Recipes=AFGRecipeManager::Get(GetWorld());
+    TArray<TSubclassOf<UFGRecipe>> NewRecipes;
+    for (const auto& R:Order->RecipeUnlocks)
+    {
+        if (!Recipes || !R.LoadSynchronous() || !Recipes->GetAllRecipes().Contains(R.Get()))
+            Errors.Add(TEXT("Recipe reward is unavailable."));
+        else if (!Recipes->GetAllAvailableRecipes().Contains(R.Get())) NewRecipes.AddUnique(R.Get());
+    }
     TArray<TSubclassOf<UFGSchematic>> Rewards;
     for (const auto& Unlock : Order->Unlocks)
     {
@@ -402,7 +460,7 @@ bool AOutpostWorldState::SubmitOrder(FName OrderId, AFGCharacterPlayer* Player, 
     }
     for (const auto& Cost : Order->Cost)
         if (Inventory->GetNumItems(Cost.ItemClass) < Cost.Amount)
-            Errors.Add(FString::Printf(TEXT("Missing %d Ã— %s."), Cost.Amount - Inventory->GetNumItems(Cost.ItemClass),
+            Errors.Add(FString::Printf(TEXT("Missing %d x %s."), Cost.Amount - Inventory->GetNumItems(Cost.ItemClass),
                 *GetNameSafe(Cost.ItemClass.Get())));
     if (!Errors.IsEmpty()) return false;
 
@@ -410,7 +468,15 @@ bool AOutpostWorldState::SubmitOrder(FName OrderId, AFGCharacterPlayer* Player, 
     CompletedOrders.Add(OrderId);
     for (const auto& Reward : Rewards) Schematics->GiveAccessToSchematic(Reward, Player);
     for (int32 Movement:Order->Movements) CustomVisualStage=FMath::Max(CustomVisualStage,Movement);
-    PendingRiftMovements.Append(Order->Movements);
+    if (Recipes && !NewRecipes.IsEmpty()) Recipes->AddAvailableRecipes(NewRecipes);
+    auto* Site=Sites.FindByPredicate([&](const auto& S){return S.Id==DeliverySite;});
+    if (Site && IsValid(Site->Foundation))
+    {
+        if (!Order->Movements.IsEmpty())
+            Site->Foundation->SharedSite->SetInstallationStage(CustomVisualStage,GetWorld()->GetTimeSeconds());
+    }
+    else if (Site && Site->Rift) Site->Visual.RequestedMovements.Append(Order->Movements);
+    else PendingRiftMovements.Append(Order->Movements);
     ForceNetUpdate();
     OnOrderCommitted.Broadcast(OrderId, DeliverySite);
     if (auto* Plan=GetWorld()->GetSubsystem<UFactoryWorldPlan>())

@@ -58,6 +58,8 @@ struct FACTORYOUTPOST_API FOutpostOrder
     UPROPERTY(EditAnywhere, BlueprintReadWrite, SaveGame) TArray<FName> Prerequisites;
     UPROPERTY(EditAnywhere, BlueprintReadWrite, SaveGame) TArray<FItemAmount> Cost;
     UPROPERTY(EditAnywhere, BlueprintReadWrite, SaveGame) TArray<TSoftClassPtr<class UFGSchematic>> Unlocks;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, SaveGame) TArray<TSoftClassPtr<class UFGRecipe>> RecipeUnlocks;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, SaveGame) TArray<TSoftClassPtr<class UFGSchematic>> RequiredSchematics;
     // An optional minimum native phase required before delivery.
     UPROPERTY(EditAnywhere, BlueprintReadWrite, SaveGame) TSoftObjectPtr<class UFGGamePhase> NativePhase;
     UPROPERTY(EditAnywhere, BlueprintReadWrite, SaveGame) TArray<int32> Movements;
@@ -106,4 +108,5 @@ public:
     bool AcceptsPadOccupant(FName PadId,const AActor* Occupant) const;
     UFUNCTION(BlueprintCallable, Category="Factory Outpost")
     bool Validate(TArray<FString>& Errors) const;
+    bool ValidatePolicy(TArray<FString>& Errors,bool RequireNativeDelivery) const;
 };

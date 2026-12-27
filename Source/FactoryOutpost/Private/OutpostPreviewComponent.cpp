@@ -1,5 +1,6 @@
 #include "OutpostPreviewComponent.h"
 #include "OutpostWorldState.h"
+#include "OutpostProvider.h"
 #include "OutpostCarrierComponent.h"
 #include "OutpostPhysicalModels.h"
 #include "OutpostDeckGeometry.h"
@@ -41,6 +42,17 @@ AFGBuildableTradingPost* UOutpostPreviewComponent::DockTarget(const AFGHologram*
     return nullptr;
 }
 
+void UOutpostPreviewComponent::Prepare(AFGHologram* Hologram)
+{
+    if (!IsOutpostPreview(Hologram)) return;
+    const auto* State=AOutpostWorldState::Get(Hologram);
+    const auto* Profile=State?State->GetBuildingProfile():nullptr;
+    if (auto* Rift=Cast<AOutpostRiftHologram>(Hologram)) Rift->UpdateInletPreview(Profile);
+    const bool Hub=Hologram->GetBuildClass()->IsChildOf(AFGBuildableTradingPost::StaticClass());
+    if (const auto* Field=FindFProperty<FArrayProperty>(AFGHologram::StaticClass(),TEXT("mClearanceData")))
+        *Field->ContainerPtrToValuePtr<TArray<FFGClearanceData>>(Hologram)=UOutpostLayoutLibrary::GetBuildingClearance(Hub,Profile);
+}
+
 void UOutpostPreviewComponent::Refresh(AFGHologram* Hologram)
 {
     if (!IsOutpostPreview(Hologram)) return;
@@ -60,21 +72,23 @@ void UOutpostPreviewComponent::Update()
     if (!IsOutpostPreview(Hologram)) return;
     const auto* State=AOutpostWorldState::Get(this);
     const auto* Profile=State?State->GetBuildingProfile():nullptr;
-    if (auto* Rift = Cast<AOutpostRiftHologram>(Hologram)) Rift->UpdateInletPreview(Profile);
     if (!Profile) return;
     const bool Hub=Hologram->GetBuildClass()->IsChildOf(AFGBuildableTradingPost::StaticClass());
-    if (const auto* Field=FindFProperty<FArrayProperty>(AFGHologram::StaticClass(),TEXT("mClearanceData")))
-        *Field->ContainerPtrToValuePtr<TArray<FFGClearanceData>>(Hologram)=UOutpostLayoutLibrary::GetBuildingClearance(Hub,Profile);
     if (GetNetMode()==NM_DedicatedServer) return;
     const bool Docked = DockTarget(Hologram)!=nullptr;
     const FTransform Deck = OutpostDeckFrame(*Hologram);
     auto Wanted = OutpostModelParts(Hub, Docked, Profile);
     auto DeckParts = OutpostDeckParts(*Hologram, Deck, Hub, Docked);
-    if (Profile && !Profile->IsFeatureEnabled(EOutpostFeature::MilestoneShip))
-        DeckParts.RemoveAll([](const FOutpostDeckPart& Part) { return Part.Kind == 9; });
+    const auto Pads=UOutpostLayoutLibrary::GetWorkshopAnchors();
+    DeckParts.RemoveAll([&](const FOutpostDeckPart& Part) {
+        return Part.Kind==11 || (Part.Kind==3 && UOutpostProviderLibrary::Control(this,false)==EOutpostControl::Disabled) || (Part.Kind==9 && !Profile->IsFeatureEnabled(EOutpostFeature::MilestoneShip))
+            || (Part.Kind==4 && Pads.IsValidIndex(Part.Index) && !Profile->IsPadEnabled(Pads[Part.Index].Id));
+    });
     Wanted.Append(MoveTemp(DeckParts));
+    TSet<FName> WantedIds;
+    for (const auto& Part:Wanted) WantedIds.Add(Part.Id);
     for (auto It=Parts.CreateIterator();It;++It)
-        if (!Wanted.ContainsByPredicate([&](const auto& Part){return Part.Id==It.Key();}))
+        if (!WantedIds.Contains(It.Key()))
         { if (It.Value()) It.Value()->DestroyComponent(); It.RemoveCurrent(); }
     const TCHAR* MaterialName=Hologram->CanConstruct()?TEXT("mValidPlacementMaterial"):TEXT("mInvalidPlacementMaterial");
     UMaterialInterface* Material=nullptr;
@@ -97,9 +111,10 @@ void UOutpostPreviewComponent::Update()
             Mesh->SetCanEverAffectNavigation(false);
             Mesh->RegisterComponent();
         }
-        Mesh->SetWorldTransform(Part.Local * Deck);
+        const FTransform Pose=Part.Local * Deck;
+        if (!Mesh->GetComponentTransform().Equals(Pose)) Mesh->SetWorldTransform(Pose);
         Mesh->SetVisibility(!Hologram->IsHidden());
-        if (Material) for (int32 I=0;I<Mesh->GetNumMaterials();++I) Mesh->SetMaterial(I,Material);
+        if (Material) for (int32 I=0;I<Mesh->GetNumMaterials();++I) if (Mesh->GetMaterial(I)!=Material) Mesh->SetMaterial(I,Material);
     }
     if (!Wanted.IsEmpty() &&
         !Wanted.ContainsByPredicate([&](const auto& Part) { return !IsValid(Parts.FindRef(Part.Id)); }))

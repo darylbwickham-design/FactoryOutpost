@@ -7,20 +7,25 @@
 
 void AOutpostCampaignFoundation::SetCampaignMarker(UWorld* World,const FVector& Location,bool Remove)
 {
- static TWeakObjectPtr<AFGActorRepresentationManager> LastManager;
- static TWeakObjectPtr<UFGActorRepresentation> Home;
- static bool OwnsMarker=false;
+ struct FPin { TWeakObjectPtr<UFGActorRepresentation> Home; bool Owned=false; };
+ static TMap<TWeakObjectPtr<AFGActorRepresentationManager>,FPin> Pins;
  auto* Manager=AFGActorRepresentationManager::Get(World);
  if(!Manager)return;
- if(LastManager.Get()!=Manager){Home.Reset();OwnsMarker=false;LastManager=Manager;}
+ for(auto It=Pins.CreateIterator();It;++It)if(!It.Key().IsValid())It.RemoveCurrent();
+ auto& Pin=Pins.FindOrAdd(Manager);
+ auto& Home=Pin.Home;
+ auto& OwnsMarker=Pin.Owned;
  if(Remove){
-  if(OwnsMarker&&Home.IsValid()&&!Home->GetRealActor()&&Home->GetRepresentationText().ToString()==TEXT("Outpost"))
+  if(OwnsMarker&&Home.IsValid()&&!Home->GetRealActor())
    Manager->RemoveRepresentation(Home.Get());
   Home.Reset();
   OwnsMarker=false;
   return;
  }
- if(Home.IsValid())return;
+ if(Home.IsValid()&&FVector::DistSquared(Home->GetActorLocation(),Location)<10000.)return;
+ if(Home.IsValid()&&OwnsMarker&&!Home->GetRealActor())Manager->RemoveRepresentation(Home.Get());
+ Home.Reset();
+ OwnsMarker=false;
 
  // Build_TradingPost assigns both the map texture and a separate masked UI
  // material. The no-actor factory only takes the texture. Install the material
@@ -41,8 +46,7 @@ void AOutpostCampaignFoundation::SetCampaignMarker(UWorld* World,const FVector& 
   if(Rep->GetRealActor()||Rep->GetRepresentationCompassMaterial()==Face){
    Home=Rep;return;
   }
-  // Replace only a previous actorless Outpost pin that lacks its material.
-  if(Rep->GetRepresentationText().ToString()==TEXT("Outpost"))Manager->RemoveRepresentation(Rep);
+  // A matching localized label alone does not establish ownership.
  }
  auto* Mark=Manager->CreateNewRepresentationNoActor(Location,Icon,FLinearColor::White,0.f,true,true,ERepresentationType::RT_Hub);
  if(!Mark)return;

@@ -5,6 +5,6 @@ public class FactoryOutpost : ModuleRules
     {
         PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
         PublicDependencyModuleNames.AddRange(new[] { "Core", "CoreUObject", "Engine", "FactoryGame", "SML", "FactoryParts" });
-        PrivateDependencyModuleNames.AddRange(new[] { "Json", "JsonUtilities", "Projects", "ProceduralMeshComponent", "UMG", "Slate", "SlateCore", "InputCore" });
+        PrivateDependencyModuleNames.AddRange(new[] { "PhysicsCore", "AssetRegistry", "Json", "JsonUtilities", "Projects", "ProceduralMeshComponent", "UMG", "Slate", "SlateCore", "InputCore" });
     }
 }
