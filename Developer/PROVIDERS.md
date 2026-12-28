@@ -40,19 +40,19 @@ This setting requires an already requested replacement. It cannot select an asse
 
 ## Field changes
 
-Use typed `Settings` or opt into `ReadSettingsPatch` and stage a UTF-8 file at `Content/Outpost/Profiles/<ProfileId>.json` as UFS content in the declaring plugin. See the [schema](outpost-settings.schema.json) and [working example](FoundryLab.Profile.Service.json). A requested file is mandatory. Limits are 64 KiB, 1â€“256 JSON rows and 256 typed plus JSON edits per request. Match schema, profile and revision. Use only `replace` and integer values. Supply an item descriptor class path only for amount changes. All other targets use their exact IDs.
+Use typed `Settings` or opt into `ReadSettingsPatch` and stage a UTF-8 file at `Content/Outpost/Profiles/<ProfileId>.json` as UFS content in the declaring plugin. See the [schema](outpost-settings.schema.json) and [working example](FoundryLab.Profile.Service.json). A requested file is mandatory. Limits are 64 KiB, 1–256 JSON rows and 256 typed plus JSON edits per request. Match schema, profile and revision. Use only `replace` and integer values. Supply an item descriptor class path only for amount changes. All other targets use their exact IDs.
 
 | Field | Target | Value |
 |---|---|---|
 | Feature | An `EOutpostFeature` name such as `Storage` | 0 or 1 |
 | Input | `factoryoutpost.input.01` through `.06` | 0 or 1 |
 | Pad | `factoryoutpost.pad.01` through `.12` | 0 or 1 |
-| LinkedStorageRange | `FactoryOutpost.LinkedStorage` | 1â€“1,000,000 cm |
+| LinkedStorageRange | `FactoryOutpost.LinkedStorage` | 1–1,000,000 cm |
 | ConstructionAmount | `FactoryOutpost.Hub` or `FactoryOutpost.Rift` | Positive count for an existing item |
-| Tier | Installed milestone class path | 0â€“9 |
+| Tier | Installed milestone class path | 0–9 |
 | NativeAmount | Native Project Assembly phase object path | Positive count for an existing item |
 | OrderAmount | Resolved order ID | Positive count for an existing item |
-| Movement | Order ID with exactly one movement | 1â€“8 |
+| Movement | Order ID with exactly one movement | 1–8 |
 
 The registry copies each source domain and collects additions in profile ID order. It then applies settings and authorized `UOutpostBalance` assets. A missing stock cost override is seeded from the existing recipe or phase before changing one line. Other lines stay intact. A second write to a field, target and item in the same domain fails, including typed versus JSON collisions. The patch format cannot change rig, mesh, collision, animation timing or arbitrary Unreal properties.
 

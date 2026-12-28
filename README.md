@@ -1,10 +1,10 @@
 # Factory Outpost
 
-**Development 0.11.4-dev Â· API 1.1 Â· Satisfactory CL 588266**
+**Development 0.11.4-dev · API 1.1 · Satisfactory CL 588266**
 
 Outpost and Rift replace HUB and Space Elevator presentation. Native progression stays active in ordinary worlds unless a provider explicitly requests changes. Third-party mods can define services, milestones, orders and field-level balance changes without depending on a particular campaign.
 
-[Wiki](https://github.com/darylbwickham-design/FactoryOutpost/wiki) Â· [Setup](https://github.com/darylbwickham-design/FactoryOutpost/wiki/Setup) Â· [Public API](https://github.com/darylbwickham-design/FactoryOutpost/wiki/Reference) Â· [Provider guide](Developer/PROVIDERS.md) Â· [Troubleshooting and verification limits](https://github.com/darylbwickham-design/FactoryOutpost/wiki/Diagnostics)
+[Wiki](https://github.com/darylbwickham-design/FactoryOutpost/wiki) · [Setup](https://github.com/darylbwickham-design/FactoryOutpost/wiki/Setup) · [Public API](https://github.com/darylbwickham-design/FactoryOutpost/wiki/Reference) · [Provider guide](Developer/PROVIDERS.md) · [Troubleshooting and verification limits](https://github.com/darylbwickham-design/FactoryOutpost/wiki/Diagnostics)
 
 ## Start from source
 
