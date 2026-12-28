@@ -5,7 +5,44 @@
 #include "OutpostLayoutLibrary.h"
 #include "OutpostPhysicalModels.h"
 #include "Misc/AutomationTest.h"
+#include "Engine/World.h"
 #if WITH_DEV_AUTOMATION_TESTS
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOutpostLocalPlanTest,"FactoryOutpost.Standalone.Binding",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FOutpostLocalPlanTest::RunTest(const FString& Parameters)
+{
+    if (UOutpostPlan::Bridge() || !UOutpostPlan::StartupSelection().IsNone())
+    { AddError(TEXT("Run in a clean Outpost-only vanilla project.")); return false; }
+    auto* World=NewObject<UWorld>();
+    auto Native=UOutpostPlan::NativeProvider(TEXT("FactoryOutpost"),TEXT("FactoryOutpost.Sites"));
+    auto& Rift=Native.Definitions.AddDefaulted_GetRef();
+    Rift.Id=TEXT("FactoryOutpost.Layout.Rift");
+    Rift.bEntry=true;
+    Rift.Bounds=FBox(FVector(-4000.,-4000.,-500.),FVector(4000.,4000.,20000.));
+    for (const auto& Port:UOutpostLayoutLibrary::GetConveyorAnchors(100.f)) Rift.PhysicalPorts.Add(Port.Id);
+    FString Why;
+    auto* Local=NewObject<UOutpostPlan>(World);
+    TestTrue(TEXT("Register native only"),Local->RegisterProvider(Native,Why));
+    TestTrue(TEXT("Finish without other mods"),Local->Finish(Why));
+    const auto* Plan=Local->GetPlan();
+    if (!Plan) { AddError(Why); return false; }
+    TestTrue(TEXT("Previously serialized schema 2 six-input layout"),Plan->Stamp.Schema==2 &&
+        Plan->Stamp.Structure.Equals(TEXT("A95374991A5E831B4691E17886A5124B9CC6C608"),ESearchCase::IgnoreCase));
+    TestFalse(TEXT("Late registration blocked"),Local->RegisterProvider(Native,Why));
+    auto* Broken=NewObject<UOutpostPlan>(World);
+    FOutpostPlanOffer Extension;
+    Extension.Pack.Id=TEXT("FoundryLab.Profile.Service");
+    Extension.Pack.Plugin=TEXT("FoundryLab");
+    Extension.Pack.AssetRoot=TEXT("/FoundryLab");
+    Extension.Pack.Contract.Id=TEXT("FactoryOutpost.Plan");
+    Extension.Pack.Requirements.AddDefaulted_GetRef().Id=TEXT("External.Missing");
+    TestTrue(TEXT("Stage unresolved capability"),Broken->RegisterProvider(Extension,Why));
+    TestTrue(TEXT("Order independent"),Broken->RegisterProvider(Native,Why));
+    TestFalse(TEXT("Missing capability fails closed"),Broken->Finish(Why));
+    TestFalse(TEXT("No fallback"),Broken->HasApplied());
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOutpostProfileTest, "FactoryOutpost.Profile.Validation",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FOutpostProfileTest::RunTest(const FString& Parameters)

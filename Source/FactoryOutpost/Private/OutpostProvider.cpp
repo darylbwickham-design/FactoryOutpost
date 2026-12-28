@@ -281,7 +281,7 @@ bool ResolveDefinition(UOutpostProvider& D,FString& Hash,FString& Error,
 }
 }
 
-bool OutpostPolicy::ValidateTrack(const UOutpostProvider& D,const FFactoryResolvedPlan& Frozen,FString& Why,
+bool OutpostPolicy::ValidateTrack(const UOutpostProvider& D,const FOutpostResolvedPlan& Frozen,FString& Why,
     const TSet<FName>* ActiveIds)
 {
     if (!D.Track.IsNone())
@@ -292,11 +292,11 @@ bool OutpostPolicy::ValidateTrack(const UOutpostProvider& D,const FFactoryResolv
         for (const auto* R:Rows)
         {
             if ((!R->Schematic.IsNull() && !R->Schematic.LoadSynchronous()) ||
-                (R->Shipment!=EFactoryShipmentAction::None && UOutpostProviderLibrary::MotionIndex(R->Movement)==INDEX_NONE) ||
-                (R->Shipment==EFactoryShipmentAction::NativePhase && R->NativePhase>5) ||
-                (R->Shipment==EFactoryShipmentAction::TrialPhase && (!R->TrialPhaseClass.LoadSynchronous()
+                (R->Shipment!=EOutpostShipmentAction::None && UOutpostProviderLibrary::MotionIndex(R->Movement)==INDEX_NONE) ||
+                (R->Shipment==EOutpostShipmentAction::NativePhase && R->NativePhase>5) ||
+                (R->Shipment==EOutpostShipmentAction::TrialPhase && (!R->TrialPhaseClass.LoadSynchronous()
                     || R->ShipmentCost.IsEmpty() || !FMath::IsFinite(R->TrialPriorityOffset))) ||
-                (R->Shipment==EFactoryShipmentAction::Order && (!D.Progression ||
+                (R->Shipment==EOutpostShipmentAction::Order && (!D.Progression ||
                     !D.Progression->Orders.ContainsByPredicate([&](const auto& O){return O.Id==R->Order;}))))
             { Why=TEXT("Unresolved guide action ")+R->Id.ToString(); return false; }
             TSet<UClass*> Seen;
@@ -334,7 +334,7 @@ bool UOutpostProviderLibrary::RegisterOutpost(const UObject* Context,const UOutp
 {
     Error.Reset();
     auto* World=Context?Context->GetWorld():nullptr;
-    auto* Plan=World?World->GetSubsystem<UFactoryWorldPlan>():nullptr;
+    auto* Plan=World?World->GetSubsystem<UOutpostPlan>():nullptr;
     auto* Store=World?World->GetSubsystem<UOutpostWorldSubsystem>():nullptr;
     const auto* Module=Cast<UModModule>(Context);
     const bool Dynamic=Definition && (Definition->HasAnyFlags(RF_Transient) || Definition->GetOutermost()==GetTransientPackage());
@@ -346,14 +346,14 @@ bool UOutpostProviderLibrary::RegisterOutpost(const UObject* Context,const UOutp
     if (Plan->GetPlan()) { Error=TEXT("Outpost registration is closed."); return false; }
     // An inactive offer contributes only a menu entry. Do not resolve its
     // patches, profile references or handlers in another provider's world.
-    if (Definition->Selection!=UFactoryWorldPlan::StartupSelection())
+    if (Definition->Selection!=UOutpostPlan::StartupSelection())
     {
         if (!Definition->OfferSelection) return true;
-        FFactoryProvider Offer;
+        FOutpostPlanOffer Offer;
         Offer.Pack.Id=FName(*(Definition->Plugin.ToString()+TEXT(".Outpost.Option.")+Definition->Selection.ToString()));
         Offer.Pack.Plugin=Definition->Plugin;
         Offer.Pack.AssetRoot=TEXT("/")+Definition->Plugin.ToString();
-        Offer.Pack.Contract.Id=TEXT("FactoryParts.WorldPlan");
+        Offer.Pack.Contract.Id=TEXT("FactoryOutpost.Plan");
         Offer.Campaign=Definition->Selection;
         return Plan->RegisterProvider(Offer,Error);
     }
@@ -364,11 +364,11 @@ bool UOutpostProviderLibrary::RegisterOutpost(const UObject* Context,const UOutp
     const bool Valid=OutpostPolicy::ResolveDefinition(*D,Hash,Failure);
     if (!Valid) Hash=TEXT("invalid");
     const FString Prefix=D->Plugin.ToString()+TEXT(".Outpost.")+D->Selection.ToString();
-    FFactoryProvider Pack;
+    FOutpostPlanOffer Pack;
     Pack.Pack.Id=FName(*Prefix);
     Pack.Pack.Plugin=D->Plugin;
     Pack.Pack.AssetRoot=TEXT("/")+D->Plugin.ToString();
-    Pack.Pack.Contract.Id=TEXT("FactoryParts.WorldPlan");
+    Pack.Pack.Contract.Id=TEXT("FactoryOutpost.Plan");
     Pack.Pack.ContentRevision=FMath::Max(1,D->Revision);
     Pack.Pack.Requirements=D->Requirements;
     Pack.Pack.Requirements.AddDefaulted_GetRef().Id=TEXT("FactoryOutpost.Sites");
@@ -388,7 +388,7 @@ bool UOutpostProviderLibrary::RegisterOutpost(const UObject* Context,const UOutp
     const FName Id=Row.Id;
     Store->Candidates.Add(Id,D);
     const TWeakObjectPtr<UOutpostWorldSubsystem> Weak(Store);
-    FFactoryHandler Handler;
+    FOutpostHandler Handler;
     Handler.Owner=Pack.Pack.Id;
     Handler.Id=Row.Handler;
     Handler.Prepare=[Weak,Plan,Id,Failure](const auto&,FString& Why)
@@ -454,11 +454,11 @@ int32 UOutpostProviderLibrary::MotionIndex(FName Movement)
     return INDEX_NONE;
 }
 
-TArray<FFactoryDefinition> UOutpostProviderLibrary::ResolvedGuide(const UObject* Context)
+TArray<FOutpostDefinition> UOutpostProviderLibrary::ResolvedGuide(const UObject* Context)
 {
     auto* World=Context?Context->GetWorld():nullptr;
     const auto* Registry=World?World->GetSubsystem<UOutpostProviderRegistry>():nullptr;
-    return Registry?Registry->GetGuide():TArray<FFactoryDefinition>{};
+    return Registry?Registry->GetGuide():TArray<FOutpostDefinition>{};
 }
 
 EOutpostControl UOutpostProviderLibrary::Control(const UObject* Context,bool Hub)

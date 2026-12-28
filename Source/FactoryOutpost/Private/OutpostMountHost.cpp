@@ -4,7 +4,10 @@
 void UOutpostMountHost::AttachToSite(AActor* Site)
 {
     if (!IsValid(Site) || Site->FindComponentByClass<UOutpostMountHost>()) return;
-    auto* Host = NewObject<UOutpostMountHost>(Site, NAME_None, RF_Transient);
+    auto* Bridge = UOutpostPlan::Bridge();
+    UClass* Type = Bridge ? Bridge->MountClass() : StaticClass();
+    if (!ensure(Type && Type->IsChildOf(StaticClass()))) return;
+    auto* Host = NewObject<UOutpostMountHost>(Site, Type, NAME_None, RF_Transient);
     Site->AddInstanceComponent(Host);
     Host->RegisterComponent();
 }
@@ -16,19 +19,19 @@ void UOutpostMountHost::EndPlay(EEndPlayReason::Type Reason)
     Super::EndPlay(Reason);
 }
 
-FGuid UOutpostMountHost::GetFactorySiteId_Implementation() const
+FGuid UOutpostMountHost::GetOutpostSiteId() const
 {
     const auto* State = AOutpostWorldState::Get(this);
     return State ? State->MountSiteFor(GetOwner()) : FGuid();
 }
 
-TArray<FFactorySeat> UOutpostMountHost::QueryFactorySeats_Implementation() const
+TArray<FOutpostSeat> UOutpostMountHost::QueryOutpostSeats() const
 {
     const auto* State = AOutpostWorldState::Get(this);
-    return State ? State->QueryMountSeats(GetOwner()) : TArray<FFactorySeat>();
+    return State ? State->QueryMountSeats(GetOwner()) : TArray<FOutpostSeat>();
 }
 
-bool UOutpostMountHost::TryHoldFactorySeat_Implementation(const FFactoryMountRequest& Request,
+bool UOutpostMountHost::TryHoldOutpostSeat(const FOutpostMountRequest& Request,
                                                          FGuid& Hold, FText& Failure)
 {
     if (auto* State = AOutpostWorldState::Get(this))
@@ -38,18 +41,18 @@ bool UOutpostMountHost::TryHoldFactorySeat_Implementation(const FFactoryMountReq
     return false;
 }
 
-bool UOutpostMountHost::CommitFactorySeat_Implementation(FGuid Hold, AActor* Equipment)
+bool UOutpostMountHost::CommitOutpostSeat(FGuid Hold, AActor* Equipment)
 {
     auto* State = AOutpostWorldState::Get(this);
     return State && State->CommitMountSeat(GetOwner(), Hold, Equipment);
 }
 
-void UOutpostMountHost::CancelFactoryHold_Implementation(FGuid Hold)
+void UOutpostMountHost::CancelOutpostHold(FGuid Hold)
 {
     if (auto* State = AOutpostWorldState::Get(this)) State->CancelMountSeat(GetOwner(), Hold);
 }
 
-bool UOutpostMountHost::ReleaseFactorySeat_Implementation(FName Seat, AActor* Equipment)
+bool UOutpostMountHost::ReleaseOutpostSeat(FName Seat, AActor* Equipment)
 {
     auto* State = AOutpostWorldState::Get(this);
     return State && State->ReleaseSocket(State->MountSiteFor(GetOwner()), Seat, Equipment);

@@ -18,13 +18,13 @@ namespace OutpostPolicy
 static const FName VanillaId(TEXT("FactoryOutpost.Profile.Vanilla"));
 static const FName OwnerId(TEXT("FactoryOutpost"));
 
-static FFactoryProvider Pack(FName Plugin,FName Id)
+static FOutpostPlanOffer Pack(FName Plugin,FName Id)
 {
-    FFactoryProvider P;
+    FOutpostPlanOffer P;
     P.Pack.Id=Id;
     P.Pack.Plugin=Plugin;
     P.Pack.AssetRoot=TEXT("/")+Plugin.ToString();
-    P.Pack.Contract.Id=TEXT("FactoryParts.WorldPlan");
+    P.Pack.Contract.Id=TEXT("FactoryOutpost.Plan");
     return P;
 }
 
@@ -118,8 +118,8 @@ bool UOutpostProviderRegistry::RegisterExtension(UGameWorldModule* Source,UOutpo
 bool UOutpostProviderRegistry::EnsureResolver(FString& Error)
 {
     if (bResolver) return true;
-    auto* Coordinator=GetWorld()->GetSubsystem<UFactoryWorldPlan>();
-    if (!Coordinator) return Reject(TEXT("FactoryParts is unavailable."),Error);
+    auto* Coordinator=GetWorld()->GetSubsystem<UOutpostPlan>();
+    if (!Coordinator) return Reject(TEXT("No Outpost coordinator in this world."),Error);
     // An optional pack keeps the v1 layout and unmodified world stamps stable.
     auto Provider=OutpostPolicy::Pack(OutpostPolicy::OwnerId,TEXT("FactoryOutpost.Profiles"));
     Provider.Pack.Requirements.AddDefaulted_GetRef().Id=TEXT("FactoryOutpost.Sites");
@@ -128,7 +128,7 @@ bool UOutpostProviderRegistry::EnsureResolver(FString& Error)
     Row.Handler=TEXT("FactoryOutpost.Resolve");
     Row.Layout=TEXT("FactoryOutpost.Layout.Rift");
     Row.bEntry=true;
-    FFactoryHandler Handler;
+    FOutpostHandler Handler;
     Handler.Id=Row.Handler;
     Handler.Owner=OutpostPolicy::OwnerId;
     const TWeakObjectPtr<UOutpostProviderRegistry> Weak(this);
@@ -150,10 +150,10 @@ bool UOutpostProviderRegistry::EnsureResolver(FString& Error)
 bool UOutpostProviderRegistry::Queue(FName Owner,UOutpostProfileAsset* Asset,EOutpostProfileMode Expected,FString& Error)
 {
     Error.Reset();
-    auto* Coordinator=GetWorld()->GetSubsystem<UFactoryWorldPlan>();
+    auto* Coordinator=GetWorld()->GetSubsystem<UOutpostPlan>();
     if (!Coordinator || bClosed || Coordinator->GetPlan())
     { Error=TEXT("Outpost registration has closed."); return false; }
-    if (Asset && Asset->Campaign!=UFactoryWorldPlan::StartupSelection()) return true;
+    if (Asset && Asset->Campaign!=UOutpostPlan::StartupSelection()) return true;
     if (!EnsureResolver(Error)) return false;
     if (!Asset || Owner.IsNone() || Owner!=Asset->Plugin || Asset->Mode!=Expected ||
         !IPluginManager::Get().FindEnabledPlugin(Owner.ToString()) ||
@@ -220,7 +220,7 @@ void UOutpostProviderRegistry::Collect(FString& Error)
 
 // Merge additive orders before edits so registration order cannot change
 // references, prerequisite resolution or the effective snapshot.
-bool UOutpostProviderRegistry::Prepare(const FFactoryResolvedPlan& Plan,FString& Error)
+bool UOutpostProviderRegistry::Prepare(const FOutpostResolvedPlan& Plan,FString& Error)
 {
     using namespace OutpostPolicy;
     bClosed=true;
@@ -342,7 +342,7 @@ bool UOutpostProviderRegistry::ArmLegacy(UOutpostProvider* D,const FString& Hash
     return Arm(D,Legacy,Error);
 }
 
-bool UOutpostProviderRegistry::StageClaim(FName Plugin,UOutpostProfile* Building,const FFactoryResolvedPlan& Plan,FString& Error)
+bool UOutpostProviderRegistry::StageClaim(FName Plugin,UOutpostProfile* Building,const FOutpostResolvedPlan& Plan,FString& Error)
 {
     if (!Building || bResolver || bArmed || !OutpostPolicy::Owns(Plugin,Building->Id))
         return Reject(TEXT("A combined-site claim conflicts with an existing profile or owner."),Error);
@@ -359,7 +359,7 @@ bool UOutpostProviderRegistry::StageClaim(FName Plugin,UOutpostProfile* Building
     A->RiftControl=EOutpostControl::Provider;
     A->Building=OutpostPolicy::CopyDomain(A,Building,TEXT("ClaimSnapshot"));
     for (const auto& Row:Plan.Definitions)
-        if (Row.Shipment!=EFactoryShipmentAction::None && OutpostPolicy::Owns(Plugin,Row.Track))
+        if (Row.Shipment!=EOutpostShipmentAction::None && OutpostPolicy::Owns(Plugin,Row.Track))
         {
             if (!A->Track.IsNone() && A->Track!=Row.Track) { A->Track=NAME_None; break; }
             A->Track=Row.Track;
@@ -375,7 +375,7 @@ bool UOutpostProviderRegistry::Bind(AOutpostWorldState& WorldState,const FOutpos
 {
     auto* World=GetWorld();
     auto* Store=World->GetSubsystem<UOutpostWorldSubsystem>();
-    auto* Coordinator=World->GetSubsystem<UFactoryWorldPlan>();
+    auto* Coordinator=World->GetSubsystem<UOutpostPlan>();
     if (!Store || !Coordinator || !Coordinator->HasApplied() || !Coordinator->GetPlan() || !Errors.IsEmpty() ||
         (bResolver && !bArmed) || (!bArmed && (!Store->Candidates.IsEmpty() || !Store->RecipeProvider.IsNone())))
         return Reject(TEXT("Outpost policy could not be bound to the applied plan."),Error);
@@ -401,7 +401,7 @@ bool UOutpostProviderRegistry::Bind(AOutpostWorldState& WorldState,const FOutpos
             for (const auto* Row:Coordinator->GetPlan()->Track(Pending->Track))
             {
                 auto& View=Guide.Add_GetRef(*Row);
-                if (View.Shipment==EFactoryShipmentAction::Order && Pending->Progression)
+                if (View.Shipment==EOutpostShipmentAction::Order && Pending->Progression)
                     if (const auto* O=Pending->Progression->Orders.FindByPredicate([&](const auto& Entry){return Entry.Id==View.Order;}))
                         if (O->Movements.Num()==1) View.Movement=FName(*FString::Printf(TEXT("FactoryOutpost.Rift.Motion.%d"),O->Movements[0]));
             }
@@ -426,9 +426,9 @@ TArray<FOutpostOrder> UOutpostProviderRegistry::GetOrders() const
     return WorldState?WorldState->GetProgressionSelection().Orders:TArray<FOutpostOrder>{};
 }
 
-TArray<FFactoryDefinition> UOutpostProviderRegistry::GetGuide() const
+TArray<FOutpostDefinition> UOutpostProviderRegistry::GetGuide() const
 {
-    return bReady?Guide:TArray<FFactoryDefinition>{};
+    return bReady?Guide:TArray<FOutpostDefinition>{};
 }
 
 void UOutpostProviderRegistry::Undo()

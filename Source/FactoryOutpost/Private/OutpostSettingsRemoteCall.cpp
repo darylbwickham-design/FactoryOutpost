@@ -1,5 +1,4 @@
 #include "OutpostSettingsRemoteCall.h"
-#include "FactorySettings.h"
 #include "OutpostDelivery.h"
 #include "OutpostCampaignSite.h"
 #include "OutpostSettingsWidget.h"
@@ -79,7 +78,7 @@ void UOutpostGameInstanceModule::DispatchLifecycleEvent(ELifecyclePhase Phase)
     if (Phase == ELifecyclePhase::CONSTRUCTION)
     {
         UOutpostPhaseOptions::Register(GetGameInstance());
-        UFactorySettings::RegisterTransport(GetGameInstance());
+        if (auto* Bridge=UOutpostPlan::Bridge()) Bridge->Transport(GetGameInstance());
     }
 }
 
@@ -182,22 +181,22 @@ AOutpostSettingsCommand::AOutpostSettingsCommand()
 EExecutionStatus AOutpostSettingsCommand::ExecuteCommand_Implementation(UCommandSender* Sender,const TArray<FString>& Arguments,const FString& Label)
 {
     auto* Controller=Sender?Sender->GetPlayer():nullptr;
-    if (Controller && Arguments.Num() == 1 && Arguments[0] == TEXT("settings"))
+    if (Controller && Arguments.Num() == 1 && Arguments[0] == TEXT("settings") && UOutpostPlan::Bridge())
     {
-        UFactorySettings::Open(Controller, {});
+        UOutpostPlan::Bridge()->Open(Controller);
         return EExecutionStatus::COMPLETED;
     }
     if (Controller && Arguments.Num()>=1 && Arguments[0]==TEXT("mode"))
     {
-        const auto* Coordinator=Controller->GetWorld()->GetSubsystem<UFactoryWorldPlan>();
+        const auto* Coordinator=Controller->GetWorld()->GetSubsystem<UOutpostPlan>();
         const auto* Plan=Coordinator?Coordinator->GetPlan():nullptr;
         if (Arguments.Num()==1)
         {
             const FString Effective=!Plan?TEXT("unavailable"):Plan->Stamp.Campaign.IsNone()?TEXT("Vanilla"):Plan->Stamp.Campaign.ToString();
             FString Next=TEXT("Vanilla");
-            if (GConfig) GConfig->GetString(TEXT("FactoryParts.Startup"),TEXT("Campaign"),Next,GGameIni);
+            if (GConfig) GConfig->GetString(UOutpostPlan::StartupSection(),TEXT("Campaign"),Next,GGameIni);
             Sender->SendChatMessage(FString::Printf(TEXT("Effective mode %s. Saved startup preference %s. Plan API %d. Use /outpost mode <provider ID or Vanilla> and restart in a matching save profile. Launch flags take precedence."),
-                *Effective,*Next,UFactoryWorldPlan::ContractVersion));
+                *Effective,*Next,UOutpostPlan::ContractVersion));
             return EExecutionStatus::COMPLETED;
         }
         const auto* Player=Controller->GetPlayerState<AFGPlayerState>();
@@ -212,7 +211,7 @@ EExecutionStatus AOutpostSettingsCommand::ExecuteCommand_Implementation(UCommand
             Sender->SendChatMessage(TEXT("That campaign has no installed provider."));
             return EExecutionStatus::UNCOMPLETED;
         }
-        GConfig->SetString(TEXT("FactoryParts.Startup"),TEXT("Campaign"),*Name,GGameIni);
+        GConfig->SetString(UOutpostPlan::StartupSection(),TEXT("Campaign"),*Name,GGameIni);
         GConfig->Flush(false,GGameIni);
         Sender->SendChatMessage(TEXT("Startup preference saved. Restart with a matching isolated save. Current progression is unchanged."));
         return EExecutionStatus::COMPLETED;

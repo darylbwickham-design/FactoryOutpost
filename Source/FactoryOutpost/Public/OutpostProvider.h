@@ -1,7 +1,7 @@
 #pragma once
 #include "CoreMinimal.h"
 #include "OutpostProfile.h"
-#include "FactoryWorldPlan.h"
+#include "OutpostPlan.h"
 #include "Kismet/BlueprintFunctionLibrary.h"
 #include "OutpostProvider.generated.h"
 
@@ -60,8 +60,8 @@ public:
     // Supply rows here for data-only providers. For an existing campaign
     // point Track at its already registered rows and leave Guide empty.
     UPROPERTY(EditAnywhere,BlueprintReadWrite) FName Track;
-    UPROPERTY(EditAnywhere,BlueprintReadWrite) TArray<FFactoryDefinition> Guide;
-    UPROPERTY(EditAnywhere,BlueprintReadWrite) TArray<FFactoryCapabilityRequirement> Requirements;
+    UPROPERTY(EditAnywhere,BlueprintReadWrite) TArray<FOutpostDefinition> Guide;
+    UPROPERTY(EditAnywhere,BlueprintReadWrite) TArray<FOutpostCapabilityRequirement> Requirements;
     UPROPERTY(EditAnywhere,BlueprintReadWrite) TArray<FOutpostGrant> Rebalance;
 };
 
@@ -77,7 +77,7 @@ public:
     UFUNCTION(BlueprintPure,Category="Factory Outpost|Providers",meta=(WorldContext="Context"))
     static FString ActiveFingerprint(const UObject* Context);
     UFUNCTION(BlueprintPure,Category="Factory Outpost|Providers",meta=(WorldContext="Context"))
-    static TArray<FFactoryDefinition> ResolvedGuide(const UObject* Context);
+    static TArray<FOutpostDefinition> ResolvedGuide(const UObject* Context);
     UFUNCTION(BlueprintPure,Category="Factory Outpost|Providers")
     static int32 MotionIndex(FName Movement);
     // True only means the request was routed. The server owns the result.

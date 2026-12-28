@@ -41,7 +41,7 @@ public:
     UPROPERTY(EditAnywhere,BlueprintReadWrite) int32 BaseRevision=1;
     UPROPERTY(EditAnywhere,BlueprintReadWrite) TArray<FName> AllowedExtensions;
     UPROPERTY(EditAnywhere,BlueprintReadWrite) TArray<FOutpostExtensionGrant> Grants;
-    UPROPERTY(EditAnywhere,BlueprintReadWrite) TArray<FFactoryCapabilityRequirement> Requirements;
+    UPROPERTY(EditAnywhere,BlueprintReadWrite) TArray<FOutpostCapabilityRequirement> Requirements;
     UPROPERTY(EditAnywhere,BlueprintReadWrite) TArray<FOutpostChange> Settings;
     UPROPERTY(EditAnywhere,BlueprintReadWrite) TArray<FOutpostGrant> Rebalance;
     UPROPERTY(EditAnywhere,BlueprintReadWrite) bool CombinedSite=false;
@@ -50,7 +50,7 @@ public:
     UPROPERTY(EditAnywhere,BlueprintReadWrite) TObjectPtr<UOutpostProfile> Building;
     UPROPERTY(EditAnywhere,BlueprintReadWrite) TObjectPtr<UOutpostProfile> Progression;
     UPROPERTY(EditAnywhere,BlueprintReadWrite) FName Track;
-    UPROPERTY(EditAnywhere,BlueprintReadWrite) TArray<FFactoryDefinition> Guide;
+    UPROPERTY(EditAnywhere,BlueprintReadWrite) TArray<FOutpostDefinition> Guide;
 };
 
 USTRUCT(BlueprintType)
@@ -94,7 +94,7 @@ public:
     UFUNCTION(BlueprintPure,Category="Factory Outpost|Providers")
     TArray<FOutpostOrder> GetOrders() const;
     UFUNCTION(BlueprintPure,Category="Factory Outpost|Providers")
-    TArray<FFactoryDefinition> GetGuide() const;
+    TArray<FOutpostDefinition> GetGuide() const;
     UPROPERTY(BlueprintAssignable,Category="Factory Outpost|Providers") FOutpostProfileReady OnProfileReady;
     void Collect(FString& Error);
     virtual void Deinitialize() override;
@@ -106,17 +106,17 @@ private:
     bool Queue(FName Owner,UOutpostProfileAsset* Asset,EOutpostProfileMode Expected,FString& Error);
     bool EnsureResolver(FString& Error);
     bool Reject(const FString& Reason,FString& Error);
-    bool Prepare(const FFactoryResolvedPlan& Plan,FString& Error);
+    bool Prepare(const FOutpostResolvedPlan& Plan,FString& Error);
     bool Arm(UOutpostProvider* Definition,const FOutpostProfileState& Profile,FString& Error);
     bool ArmLegacy(UOutpostProvider* Definition,const FString& Hash,FString& Error);
-    bool StageClaim(FName Plugin,UOutpostProfile* Building,const FFactoryResolvedPlan& Plan,FString& Error);
+    bool StageClaim(FName Plugin,UOutpostProfile* Building,const FOutpostResolvedPlan& Plan,FString& Error);
     bool Bind(class AOutpostWorldState& WorldState,const FOutpostProfileState& Saved,FString& Error);
     void Publish();
     void Undo();
     UPROPERTY(Transient) TArray<TObjectPtr<UOutpostProfileAsset>> Requests;
     UPROPERTY(Transient) TArray<TObjectPtr<UOutpostProfileAsset>> Sources;
     UPROPERTY(Transient) TObjectPtr<UOutpostProvider> Pending;
-    UPROPERTY(Transient) TArray<FFactoryDefinition> Guide;
+    UPROPERTY(Transient) TArray<FOutpostDefinition> Guide;
     FOutpostProfileState State;
     TArray<FString> Errors;
     FName Required;

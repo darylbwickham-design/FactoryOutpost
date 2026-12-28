@@ -792,7 +792,7 @@ bool UOutpostCampaignSite::ClaimBuildingRecipes(const UObject* Context,FName Pro
 {
     auto* World=Context?Context->GetWorld():nullptr;
     auto* State=World?World->GetSubsystem<UOutpostWorldSubsystem>():nullptr;
-    const auto* Coordinator=World?World->GetSubsystem<UFactoryWorldPlan>():nullptr;
+    const auto* Coordinator=World?World->GetSubsystem<UOutpostPlan>():nullptr;
     const auto* Plan=Coordinator?Coordinator->GetPlan():nullptr;
     if (!State || !Plan || Plan->Stamp.Campaign.IsNone() || Provider.IsNone() || !MakeBuildingProfile ||
         !Plan->Providers.Contains(Provider) ||

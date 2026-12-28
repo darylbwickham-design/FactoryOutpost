@@ -479,9 +479,9 @@ bool AOutpostWorldState::SubmitOrder(FName OrderId, AFGCharacterPlayer* Player, 
     else PendingRiftMovements.Append(Order->Movements);
     ForceNetUpdate();
     OnOrderCommitted.Broadcast(OrderId, DeliverySite);
-    if (auto* Plan=GetWorld()->GetSubsystem<UFactoryWorldPlan>())
+    if (auto* Plan=GetWorld()->GetSubsystem<UOutpostPlan>())
     {
-        FFactoryCommittedEvent Event;
+        FOutpostCommittedEvent Event;
         Event.Id=OrderId;
         Event.Source=DeliverySite;
         Event.Transaction=FGuid::NewGuid();

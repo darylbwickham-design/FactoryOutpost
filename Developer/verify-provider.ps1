@@ -23,7 +23,7 @@ $registry = Get-Content -LiteralPath "$private/OutpostProviderRegistry.cpp" -Raw
 $world = Get-Content -LiteralPath "$private/OutpostWorldState.cpp" -Raw
 $legacy = Get-Content -LiteralPath "$private/OutpostCarrierComponent.cpp" -Raw
 if ($registry -match 'Highwater|Overtime') { throw 'Named consumer in the generic registry' }
-foreach ($token in 'Asset->RequestActivation','Asset->Campaign!=UFactoryWorldPlan::StartupSelection()','Sources.Contains(Asset)','!Base->Grants.ContainsByPredicate','OutpostRules::Select','Saved.Matches(State)','OnProfileReady.Broadcast(State)') {
+foreach ($token in 'Asset->RequestActivation','Asset->Campaign!=UOutpostPlan::StartupSelection()','Sources.Contains(Asset)','!Base->Grants.ContainsByPredicate','OutpostRules::Select','Saved.Matches(State)','OnProfileReady.Broadcast(State)') {
     if (!$registry.Contains($token)) { throw "Missing provider invariant $token" }
 }
 if (!$legacy.Contains('Registry->StageClaim(') -or !$registry.Contains('return Prepare(Plan,Error) && Arm(Pending,State,Error);')) {
