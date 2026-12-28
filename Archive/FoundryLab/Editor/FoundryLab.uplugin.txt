@@ -1,0 +1,6 @@
+{
+ "FileVersion":3,"Version":1,"VersionName":"1.0.0","SemVersion":"1.0.0",
+ "FriendlyName":"FoundryLab","GameVersion":">=588266 <588267","CanContainContent":true,
+ "Modules":[{"Name":"FoundryLab","Type":"Runtime","LoadingPhase":"PostDefault"}],
+ "Plugins":[{"Name":"SML","Enabled":true,"SemVersion":"^3.12.1"},{"Name":"FactoryOutpost","Enabled":true,"SemVersion":"0.11.4"}]
+}

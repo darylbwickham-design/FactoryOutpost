@@ -3,8 +3,7 @@
 #include "OutpostProviderRegistry.h"
 #include "OutpostWorldState.h"
 #include "OutpostSettingsRemoteCall.h"
-#include "FactoryWorldPlan.h"
-#include "FactorySettings.h"
+#include "OutpostPlan.h"
 #include "OutpostCampaignSite.h"
 #include "OutpostLayoutLibrary.h"
 
@@ -17,16 +16,17 @@ UOutpostGameWorldModule::UOutpostGameWorldModule()
 
 void UOutpostGameWorldModule::DispatchLifecycleEvent(ELifecyclePhase Phase)
 {
-    auto* Coordinator = GetWorld()->GetSubsystem<UFactoryWorldPlan>();
+    auto* Coordinator = GetWorld()->GetSubsystem<UOutpostPlan>();
     FString Error;
     if (Coordinator && Phase == ELifecyclePhase::CONSTRUCTION)
     {
-        if (auto* Settings = GetWorld()->GetSubsystem<UFactorySettings>())
+        if (auto* Bridge = UOutpostPlan::Bridge())
         {
-            Settings->AddStartupSelection();
-            AOutpostWorldState::BindSettings(*Settings, [this] { return AOutpostWorldState::Get(GetWorld()); });
+            TArray<FOutpostSetting> Fields;
+            AOutpostWorldState::BindSettings(Fields, [this] { return AOutpostWorldState::Get(GetWorld()); });
+            Bridge->Settings(GetWorld(),MoveTemp(Fields));
         }
-        auto Provider = UFactoryWorldPlan::NativeProvider(GetOwnerModReference(), TEXT("FactoryOutpost.Sites"));
+        auto Provider = UOutpostPlan::NativeProvider(GetOwnerModReference(), TEXT("FactoryOutpost.Sites"));
         auto& Rift = Provider.Definitions.AddDefaulted_GetRef();
         Rift.Id = TEXT("FactoryOutpost.Layout.Rift");
         Rift.bEntry = true;
@@ -41,7 +41,7 @@ void UOutpostGameWorldModule::DispatchLifecycleEvent(ELifecyclePhase Phase)
         }
     }
     if (Coordinator && Phase == ELifecyclePhase::INITIALIZATION &&
-        Coordinator->Freeze(UFactoryWorldPlan::StartupSelection(), Error)) Coordinator->Apply(nullptr, Error);
+        !Coordinator->Finish(Error) && Error.IsEmpty()) Error=TEXT("Outpost setup failed.");
     if (!Error.IsEmpty()) UE_LOG(LogTemp, Error, TEXT("Factory Outpost world plan: %s"), *Error);
     Super::DispatchLifecycleEvent(Phase);
 }

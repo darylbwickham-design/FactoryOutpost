@@ -1,5 +1,4 @@
 #include "OutpostWorldState.h"
-#include "FactorySettings.h"
 #include "OutpostDelivery.h"
 #include "OutpostCampaignSite.h"
 #include "OutpostProfileLibrary.h"
@@ -86,7 +85,7 @@ bool AOutpostWorldState::ActivateProvider(FString& Error)
     const auto* Registry=GetWorld()->GetSubsystem<UOutpostProviderRegistry>();
     const auto* D=Registry->Pending.Get();
     const FString Hash=Registry->State.Fingerprint;
-    const auto* Plan=GetWorld()->GetSubsystem<UFactoryWorldPlan>()->GetPlan();
+    const auto* Plan=GetWorld()->GetSubsystem<UOutpostPlan>()->GetPlan();
     if (!Plan || (!ProfileFingerprint.IsEmpty() && ProfileFingerprint!=Hash))
     { Error=TEXT("Restore the original Outpost profile and balance revisions before loading this save."); return false; }
     if (!D) return true;
@@ -122,7 +121,7 @@ bool AOutpostWorldState::ActivateProvider(FString& Error)
 
 bool AOutpostWorldState::BindProvider(FString& Error)
 {
-    auto* Coordinator=GetWorld()->GetSubsystem<UFactoryWorldPlan>();
+    auto* Coordinator=GetWorld()->GetSubsystem<UOutpostPlan>();
     const auto* Plan=Coordinator?Coordinator->GetPlan():nullptr;
     auto* Registry=GetWorld()->GetSubsystem<UOutpostProviderRegistry>();
     if (!Plan || !Coordinator->HasApplied() || !Registry || SaveSchema!=1 ||
@@ -130,6 +129,8 @@ bool AOutpostWorldState::BindProvider(FString& Error)
     { Error=TEXT("Factory Outpost needs the original world plan or a fresh matching save."); return false; }
     if (HasAuthority())
     {
+        if (!BoundPlan.IsBound() && !ProviderState.Id.IsNone())
+        { Error=TEXT("The saved Outpost profile has lost its plan identity. Restore the original save."); return false; }
         if (!ValidateSavedSites(!BoundPlan.IsBound(),Error)) return false;
         if (Registry->bResolver && ProviderState.Id.IsNone())
         {
@@ -175,7 +176,7 @@ void AOutpostWorldState::RefuseBinding(const FString& Error)
         Registry->Errors.AddUnique(Error);
         Registry->Undo();
     }
-    if (auto* Coordinator=GetWorld()->GetSubsystem<UFactoryWorldPlan>(); Coordinator && Coordinator->HasApplied())
+    if (auto* Coordinator=GetWorld()->GetSubsystem<UOutpostPlan>(); Coordinator && Coordinator->HasApplied())
         Coordinator->RejectAppliedWorld(Error);
     if (!HasAuthority())
         if (auto* Controller=GetWorld()->GetFirstPlayerController())
@@ -213,7 +214,7 @@ void AOutpostWorldState::BeginPlay()
 
 bool AOutpostWorldState::SupportsWorldPlan() const
 {
-    const auto* Coordinator=GetWorld()?GetWorld()->GetSubsystem<UFactoryWorldPlan>():nullptr;
+    const auto* Coordinator=GetWorld()?GetWorld()->GetSubsystem<UOutpostPlan>():nullptr;
     const auto* Plan=Coordinator?Coordinator->GetPlan():nullptr;
     const auto* Registry=GetWorld()?GetWorld()->GetSubsystem<UOutpostProviderRegistry>():nullptr;
     return !BindingFailed && Registry && Registry->bBound && Plan && Coordinator->HasApplied() &&
@@ -237,7 +238,7 @@ bool AOutpostWorldState::ValidateSavedSites(bool bAllowLegacy, FString& Error) c
     TSet<FGuid> SiteIds, OccupiedIds;
     TSet<FSoftObjectPath> OccupiedActors;
     const auto Pads = UOutpostLayoutLibrary::GetEquipmentAnchors();
-    const auto ValidBinding = [&](const FFactoryActorBinding& Identity, const AActor* Actor)
+    const auto ValidBinding = [&](const FOutpostActorBinding& Identity, const AActor* Actor)
     {
         if (!Identity.IsBound()) return !Actor || (bAllowLegacy && Actor->GetWorld() == GetWorld());
         return Identity.ActorPath.IsValid() && Identity.ActorClass.IsValid() &&
@@ -340,7 +341,7 @@ void AOutpostWorldState::PreSaveGame_Implementation(int32 SaveVersion,int32 Game
 namespace
 {
 template <class T>
-bool ReconcileActor(FFactoryActorBinding& Binding, TObjectPtr<T>& Reference, UWorld* World)
+bool ReconcileActor(FOutpostActorBinding& Binding, TObjectPtr<T>& Reference, UWorld* World)
 {
     if (!Binding.IsBound() && IsValid(Reference)) Binding.Bind(Reference.Get(), World);
     Reference = Cast<T>(Binding.Resolve(World, Reference.Get()));
@@ -604,7 +605,7 @@ void AOutpostWorldState::ReconcileRift(UOutpostCarrierComponent& Carrier)
         if (HasAuthority() && V.Settlement.Installed>=0)
         {
             FString Blocker;
-            if (!FOutpostShell::Clear(*Rift,V.Settlement.Installed,INDEX_NONE,Blocker))
+            if (!FOutpostShell::Clear(*Rift,V.Settlement.Installed,INDEX_NONE,Blocker,true))
             {
                 V.Settlement.Pending=V.Settlement.Installed;
                 V.Settlement.Installed=INDEX_NONE;
@@ -783,7 +784,7 @@ bool AOutpostWorldState::SetLinkedStorage(FGuid SiteId, AFGBuildableStorage* Sto
             Errors.Add(TEXT("Choose an available storage container within the configured link range."));
     }
     if (!Errors.IsEmpty()) return false;
-    FFactoryActorBinding NewLink;
+    FOutpostActorBinding NewLink;
     if (Storage && Site->LinkedStorage == Storage && Site->StorageIdentity.Matches(Storage, GetWorld())) return true;
     if (Storage && !NewLink.Bind(Storage, GetWorld())) return false;
     Site->LinkedStorage = Storage;
@@ -909,12 +910,12 @@ FGuid AOutpostWorldState::MountSiteFor(const AActor* SiteActor) const
     return Site ? Site->Id : FGuid();
 }
 
-TArray<FFactorySeat> AOutpostWorldState::QueryMountSeats(const AActor* SiteActor) const
+TArray<FOutpostSeat> AOutpostWorldState::QueryMountSeats(const AActor* SiteActor) const
 {
     const FGuid Id = MountSiteFor(SiteActor);
     const auto* Site = Sites.FindByPredicate([Id](const auto& Candidate) { return Candidate.Id == Id; });
     TArray<FOutpostAnchor> Anchors;
-    TArray<FFactorySeat> Seats;
+    TArray<FOutpostSeat> Seats;
     if (!Site || !GetSockets(Id, Anchors)) return Seats;
     for (const auto& Anchor : Anchors)
     {
@@ -932,7 +933,7 @@ TArray<FFactorySeat> AOutpostWorldState::QueryMountSeats(const AActor* SiteActor
     return Seats;
 }
 
-bool AOutpostWorldState::HoldMountSeat(AActor* SiteActor, const FFactoryMountRequest& Request,
+bool AOutpostWorldState::HoldMountSeat(AActor* SiteActor, const FOutpostMountRequest& Request,
                                       FGuid& Token, FText& Failure)
 {
     Token.Invalidate();

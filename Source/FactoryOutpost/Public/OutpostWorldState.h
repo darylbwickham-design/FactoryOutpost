@@ -4,9 +4,7 @@
 #include "FGSaveInterface.h"
 #include "OutpostProfile.h"
 #include "OutpostLayoutLibrary.h"
-#include "FactoryCapabilities.h"
-#include "FactoryWorldPlan.h"
-#include "FactoryActorBinding.h"
+#include "OutpostPlan.h"
 #include "OutpostSettlement.h"
 #include "OutpostProviderRegistry.h"
 #include "OutpostWorldState.generated.h"
@@ -15,7 +13,6 @@ class AFGBuildableTradingPost;
 class AFGBuildableSpaceElevator;
 class UFGGamePhase;
 class AFGBuildableStorage;
-class UFactorySettings;
 
 USTRUCT(BlueprintType)
 struct FACTORYOUTPOST_API FOutpostProfileSelection
@@ -45,7 +42,7 @@ struct FACTORYOUTPOST_API FOutpostSocketOccupancy
     UPROPERTY(BlueprintReadOnly, SaveGame) FName SocketId;
     UPROPERTY(BlueprintReadOnly, SaveGame) FName ProviderId;
     UPROPERTY(BlueprintReadOnly, SaveGame) TObjectPtr<AActor> Occupant;
-    UPROPERTY(BlueprintReadOnly, SaveGame) FFactoryActorBinding Identity;
+    UPROPERTY(BlueprintReadOnly, SaveGame) FOutpostActorBinding Identity;
 };
 
 USTRUCT(BlueprintType)
@@ -71,10 +68,10 @@ struct FACTORYOUTPOST_API FOutpostSiteState
     UPROPERTY(BlueprintReadOnly, SaveGame) TObjectPtr<AFGBuildableSpaceElevator> Rift;
     UPROPERTY(BlueprintReadOnly, SaveGame) TObjectPtr<class AOutpostCampaignFoundation> Foundation;
     UPROPERTY(BlueprintReadOnly, SaveGame) TObjectPtr<AActor> LinkedStorage;
-    UPROPERTY(SaveGame) FFactoryActorBinding HubIdentity;
-    UPROPERTY(SaveGame) FFactoryActorBinding RiftIdentity;
-    UPROPERTY(SaveGame) FFactoryActorBinding FoundationIdentity;
-    UPROPERTY(SaveGame) FFactoryActorBinding StorageIdentity;
+    UPROPERTY(SaveGame) FOutpostActorBinding HubIdentity;
+    UPROPERTY(SaveGame) FOutpostActorBinding RiftIdentity;
+    UPROPERTY(SaveGame) FOutpostActorBinding FoundationIdentity;
+    UPROPERTY(SaveGame) FOutpostActorBinding StorageIdentity;
     UPROPERTY(BlueprintReadOnly, SaveGame) TArray<FOutpostSocketOccupancy> Sockets;
     UPROPERTY(BlueprintReadOnly, SaveGame) bool HubSite = false;
     UPROPERTY(BlueprintReadOnly, SaveGame) FOutpostVisualState Visual;
@@ -93,6 +90,8 @@ class FACTORYOUTPOST_API AOutpostWorldState : public AModSubsystem, public IFGSa
     GENERATED_BODY()
 public:
     AOutpostWorldState();
+    UFUNCTION(NetMulticast, Reliable)
+    void MulticastLandedGift(class AFGFallingGiftBundle* Gift, FVector Location);
     virtual void BeginPlay() override;
     bool SupportsWorldPlan() const;
     bool ValidateSavedSites(bool bAllowLegacy, FString& Error) const;
@@ -122,7 +121,7 @@ public:
     UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category="Factory Outpost|Settings")
     bool ApplyBuildingProfile(FName ProfileId, TArray<FString>& Errors);
     bool SetLinkedStorageRange(float Centimetres, TArray<FString>& Errors, bool bPreview);
-    static void BindSettings(UFactorySettings& Settings, TFunction<AOutpostWorldState*()> Resolve);
+    static void BindSettings(TArray<FOutpostSetting>& Settings, TFunction<AOutpostWorldState*()> Resolve);
     UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category="Factory Outpost|Progress")
     bool ApplyProgressionProfile(FName ProfileId, TArray<FString>& Errors);
     UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category="Factory Outpost|Progress")
@@ -153,8 +152,8 @@ public:
     UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category="Factory Outpost|Sockets")
     bool ReleaseSocket(FGuid SiteId, FName SocketId, AActor* Occupant);
     FGuid MountSiteFor(const AActor* SiteActor) const;
-    TArray<FFactorySeat> QueryMountSeats(const AActor* SiteActor) const;
-    bool HoldMountSeat(AActor* SiteActor, const FFactoryMountRequest& Request, FGuid& Token, FText& Failure);
+    TArray<FOutpostSeat> QueryMountSeats(const AActor* SiteActor) const;
+    bool HoldMountSeat(AActor* SiteActor, const FOutpostMountRequest& Request, FGuid& Token, FText& Failure);
     bool CommitMountSeat(AActor* SiteActor, FGuid Token, AActor* Equipment);
     void CancelMountSeat(const AActor* SiteActor, FGuid Token);
     void RetireMountSite(const AActor* SiteActor);
@@ -179,7 +178,7 @@ private:
     bool BindingFailed=false;
     UPROPERTY(ReplicatedUsing=RulesReplicated, SaveGame) FOutpostProfileState ProviderState;
     UPROPERTY(ReplicatedUsing=RulesReplicated, SaveGame) FString ProfileFingerprint;
-    UPROPERTY(ReplicatedUsing=RulesReplicated, SaveGame) FFactoryPlanStamp BoundPlan;
+    UPROPERTY(ReplicatedUsing=RulesReplicated, SaveGame) FOutpostPlanStamp BoundPlan;
     void Refresh();
     FOutpostSiteState& FindOrCreateCarrierSite(AFGBuildableTradingPost* Hub, AFGBuildableSpaceElevator* Rift);
     void ReconcileSiteActors(FOutpostSiteState& Site);

@@ -11,6 +11,6 @@ bool ValidateDelivery(const UOutpostProvider* Policy,const UOutpostProfile& Prog
     bool Manual,const TArray<FName>& Completed,FString& Error);
 bool ResolveDefinition(UOutpostProvider& D,FString& Hash,FString& Error,
     const TMap<FName,FName>* OrderOwners=nullptr,TSet<FString>* Recorded=nullptr);
-bool ValidateTrack(const UOutpostProvider& D,const FFactoryResolvedPlan& Plan,FString& Error,
+bool ValidateTrack(const UOutpostProvider& D,const FOutpostResolvedPlan& Plan,FString& Error,
     const TSet<FName>* ActiveIds=nullptr);
 }

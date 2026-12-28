@@ -1,22 +1,27 @@
 #pragma once
 
 #include "Components/ActorComponent.h"
-#include "FactoryCapabilities.h"
+#include "OutpostPlan.h"
 #include "OutpostMountHost.generated.h"
 
 UCLASS(BlueprintType)
-class FACTORYOUTPOST_API UOutpostMountHost : public UActorComponent, public IFactoryMountHost
+class FACTORYOUTPOST_API UOutpostMountHost : public UActorComponent
 {
     GENERATED_BODY()
 
 public:
     static void AttachToSite(AActor* Site);
     virtual void EndPlay(EEndPlayReason::Type Reason) override;
-    virtual FGuid GetFactorySiteId_Implementation() const override;
-    virtual TArray<FFactorySeat> QueryFactorySeats_Implementation() const override;
-    virtual bool TryHoldFactorySeat_Implementation(const FFactoryMountRequest& Request, FGuid& Hold,
-                                                   FText& Failure) override;
-    virtual bool CommitFactorySeat_Implementation(FGuid Hold, AActor* Equipment) override;
-    virtual void CancelFactoryHold_Implementation(FGuid Hold) override;
-    virtual bool ReleaseFactorySeat_Implementation(FName Seat, AActor* Equipment) override;
+    UFUNCTION(BlueprintPure, Category="Factory Outpost|Mounts")
+    FGuid GetOutpostSiteId() const;
+    UFUNCTION(BlueprintPure, Category="Factory Outpost|Mounts")
+    TArray<FOutpostSeat> QueryOutpostSeats() const;
+    UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category="Factory Outpost|Mounts")
+    bool TryHoldOutpostSeat(const FOutpostMountRequest& Request, FGuid& Hold, FText& Failure);
+    UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category="Factory Outpost|Mounts")
+    bool CommitOutpostSeat(FGuid Hold, AActor* Equipment);
+    UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category="Factory Outpost|Mounts")
+    void CancelOutpostHold(FGuid Hold);
+    UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category="Factory Outpost|Mounts")
+    bool ReleaseOutpostSeat(FName Seat, AActor* Equipment);
 };

@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "profile": "FoundryLab.Profile.Service",
+  "revision": 1,
+  "edits": [
+    { "op": "replace", "field": "Input", "target": "factoryoutpost.input.06", "value": 0 },
+    { "op": "replace", "field": "LinkedStorageRange", "target": "FactoryOutpost.LinkedStorage", "value": 4200 }
+  ]
+}

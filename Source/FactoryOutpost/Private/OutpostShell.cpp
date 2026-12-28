@@ -1,4 +1,6 @@
 #include "OutpostShell.h"
+#include "OutpostGiftClearance.h"
+#include "FGFallingGiftBundle.h"
 #include "OutpostDeckGeometry.h"
 #include "OutpostCarrierComponent.h"
 #include "OutpostHullComponent.h"
@@ -92,7 +94,8 @@ TArray<FOutpostHullBox> FOutpostShell::Geometry(int32 Pose)
     return Out;
 }
 
-bool FOutpostShell::Clear(AActor& Owner,int32 Pose,int32 Previous,FString& Reason)
+static bool CheckOutpostShell(AActor& Owner,int32 Pose,int32 Previous,FString& Reason,
+    TArray<AFGFallingGiftBundle*>* Gifts)
 {
     TRACE_CPUPROFILER_EVENT_SCOPE(Outpost_SettlementOverlap);
     const auto Deck=OutpostDeckFrame(Owner);
@@ -112,6 +115,15 @@ bool FOutpostShell::Clear(AActor& Owner,int32 Pose,int32 Previous,FString& Reaso
             if (const auto* Hub=Cast<AFGBuildableTradingPost>(Other))
                 if (UOutpostCarrierComponent::IsAlignedWithHub(&Owner,Hub)) continue;
             const bool Mobile=Other->IsA<APawn>() || C->GetCollisionObjectType()==ECC_Vehicle || C->IsSimulatingPhysics();
+            // Only the solid bundle participates, never its parachute or effects.
+            // Wait for the complete scan before considering any relocation.
+            if (!Mobile && C->GetCollisionResponseToChannel(ECC_Pawn)==ECR_Block)
+                if (auto* Gift=Cast<AFGFallingGiftBundle>(Other))
+                {
+                    if (!Gifts) { Reason=Gift->GetName(); return false; }
+                    Gifts->AddUnique(Gift);
+                    continue;
+                }
             if (!Mobile && (RidersOnly || (C->GetCollisionResponseToChannel(ECC_Pawn)!=ECR_Block
                 && !Other->IsA<AFGBuildable>()))) continue;
             Reason=Other->GetName();
@@ -119,8 +131,8 @@ bool FOutpostShell::Clear(AActor& Owner,int32 Pose,int32 Previous,FString& Reaso
         }
         return true;
     };
-    const auto Proposed=Geometry(Pose);
-    const auto Installed=Geometry(Previous);
+    const auto Proposed=FOutpostShell::Geometry(Pose);
+    const auto Installed=FOutpostShell::Geometry(Previous);
     const auto Contains=[](const TArray<FOutpostHullBox>& Shapes,const FOutpostHullBox& Box)
     {
         return Shapes.ContainsByPredicate([&](const auto& B)
@@ -161,12 +173,22 @@ bool FOutpostShell::Clear(AActor& Owner,int32 Pose,int32 Previous,FString& Reaso
     return true;
 }
 
+bool FOutpostShell::Clear(AActor& Owner,int32 Pose,int32 Previous,FString& Reason,bool bCommit)
+{
+    TArray<AFGFallingGiftBundle*> Gifts;
+    if (!CheckOutpostShell(Owner,Pose,Previous,Reason,&Gifts)) return false;
+    if (Gifts.IsEmpty()) return true;
+    if (!OutpostGifts::Clear(Owner,OutpostDeckFrame(Owner),Gifts,bCommit,Reason)) return false;
+    // Collision registration and overlap callbacks can change occupancy.
+    return !bCommit || CheckOutpostShell(Owner,Pose,Previous,Reason,nullptr);
+}
+
 bool OutpostSettle(AActor& Owner,FOutpostSettlement& State,int32 Target)
 {
     if (!Owner.HasAuthority() || Target<0 || Target>8 || Owner.IsActorBeingDestroyed()) return false;
     if (State.Installed==Target && State.Pending==INDEX_NONE) return false;
     FString Reason;
-    if (State.Installed!=Target && !FOutpostShell::Clear(Owner,Target,State.Installed,Reason))
+    if (State.Installed!=Target && !FOutpostShell::Clear(Owner,Target,State.Installed,Reason,true))
     {
         if (State.Pending==Target && State.Obstruction==Reason) return false;
         State.Pending=Target;

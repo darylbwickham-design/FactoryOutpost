@@ -9,7 +9,7 @@ struct FOutpostHullBox
 struct FOutpostShell
 {
     static TArray<FOutpostHullBox> Geometry(int32 Pose);
-    static bool Clear(AActor& Owner,int32 Pose,int32 Previous,FString& Reason);
+    static bool Clear(AActor& Owner,int32 Pose,int32 Previous,FString& Reason,bool bCommit=false);
     void Sync(AActor& Owner,const FOutpostSettlement& Settlement);
     int64 LastNotice=INDEX_NONE;
     int32 MarkedPending=INDEX_NONE;
