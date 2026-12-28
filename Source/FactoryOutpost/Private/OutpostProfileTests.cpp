@@ -1,5 +1,7 @@
 #include "OutpostProfile.h"
 #include "OutpostProvider.h"
+#include "OutpostPolicy.h"
+#include "OutpostRegistrySettings.h"
 #include "OutpostLayoutLibrary.h"
 #include "OutpostPhysicalModels.h"
 #include "Misc/AutomationTest.h"
@@ -98,6 +100,78 @@ bool FOutpostPortTest::RunTest(const FString& Parameters)
             {return C.ClearanceBox.IsInsideOrOn(C.RelativeTransform.InverseTransformPosition(Face));}),Enabled);
         }
     }
+    return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOutpostRegistryTest,"FactoryOutpost.Providers.Contract",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FOutpostRegistryTest::RunTest(const FString& Parameters)
+{
+    const auto* Registry=GetDefault<UOutpostProviderRegistry>();
+    auto* A=NewObject<UOutpostProfileAsset>();
+    A->Plugin=TEXT("WorkshopTest");
+    A->ProviderId=TEXT("WorkshopTest.Provider");
+    A->ProfileId=TEXT("WorkshopTest.Profile.Ports");
+    A->Mode=EOutpostProfileMode::Extend;
+    A->BaseProfileId=TEXT("FactoryOutpost.Profile.Vanilla");
+    FString Error;
+    TestFalse(TEXT("Discovery alone cannot activate a profile"),A->RequestActivation);
+    TestTrue(TEXT("Ordinary world"),A->Campaign.IsNone());
+    TestFalse(TEXT("Reject empty extension"),Registry->Validate(A,Error));
+    const FString Patch=TEXT(R"json({"schema":1,"profile":"WorkshopTest.Profile.Ports","revision":1,"edits":[{"op":"replace","target":"factoryoutpost.input.06","field":"Input","value":0}]})json");
+    TestTrue(TEXT("Typed JSON edit"),OutpostPolicy::ParseSettings(Patch,*A,Error));
+    TestTrue(TEXT("Ordinary extension"),Registry->Validate(A,Error));
+    TestFalse(TEXT("Wrong profile"),OutpostPolicy::ParseSettings(Patch.Replace(TEXT(".Ports"),TEXT(".Other")),*A,Error));
+    TestFalse(TEXT("Unknown field"),OutpostPolicy::ParseSettings(Patch.Replace(TEXT("Input"),TEXT("Mesh")),*A,Error));
+    TestFalse(TEXT("Unknown operation"),OutpostPolicy::ParseSettings(Patch.Replace(TEXT("replace"),TEXT("delete")),*A,Error));
+    TestEqual(TEXT("Failed patches make no changes"),A->Settings.Num(),1);
+    A->MinApiMinor=2;
+    TestFalse(TEXT("Unsupported minor"),Registry->Validate(A,Error));
+    A->MinApiMinor=1;
+    A->RiftControl=EOutpostControl::Disabled;
+    TestFalse(TEXT("Extension cannot seize a terminal"),Registry->Validate(A,Error));
+    A->RiftControl=EOutpostControl::Native;
+    A->ProviderId=TEXT("Other.Provider");
+    TestFalse(TEXT("Namespace violation"),Registry->Validate(A,Error));
+    auto* Stock=NewObject<UOutpostProfile>();
+    auto* Copy=DuplicateObject<UOutpostProfile>(Stock,GetTransientPackage(),TEXT("OutpostTestCopy"));
+    TSet<FString> Writes;
+    if (A->Settings.Num()!=1) return false;
+    TestTrue(TEXT("Edit applied to snapshot"),OutpostPolicy::Write(*Copy,A->Settings[0],Writes,Error));
+    TestFalse(TEXT("Duplicate target"),OutpostPolicy::Write(*Copy,A->Settings[0],Writes,Error));
+    TestTrue(TEXT("Stock retained input"),Stock->IsInputEnabled(TEXT("factoryoutpost.input.06")));
+    TestFalse(TEXT("Disabled selected input"),Copy->IsInputEnabled(TEXT("factoryoutpost.input.06")));
+    TestTrue(TEXT("Adjacent input intact"),Copy->IsInputEnabled(TEXT("factoryoutpost.input.05")));
+    TArray<FString> Issues;
+    for (auto Feature:{EOutpostFeature::ManualDelivery,EOutpostFeature::ConveyorInputs})
+    {
+        auto& Rule=Copy->Features.AddDefaulted_GetRef();
+        Rule.Feature=Feature;
+        Rule.Override=EOutpostOverride::Disabled;
+    }
+    TestFalse(TEXT("Native mode needs a delivery route"),Copy->Validate(Issues));
+    TestTrue(TEXT("A replacement can own every delivery route"),Copy->ValidatePolicy(Issues,false));
+    auto* Policy=NewObject<UOutpostProvider>();
+    auto* Progress=NewObject<UOutpostProfile>();
+    auto& Payment=Progress->Orders.AddDefaulted_GetRef();
+    Payment.Id=TEXT("WorkshopTest.Order");
+    Policy->RiftControl=EOutpostControl::Disabled;
+    TestFalse(TEXT("Hardware-only policy prevents stranded orders"),OutpostPolicy::ValidateDelivery(Policy,*Progress,true,{},Error));
+    Payment.DeliverAtHub=true;
+    TestTrue(TEXT("Other terminal remains usable"),OutpostPolicy::ValidateDelivery(Policy,*Progress,true,{},Error));
+    TestFalse(TEXT("Unpaid order needs a route"),OutpostPolicy::ValidateDelivery(Policy,*Progress,false,{},Error));
+    TestTrue(TEXT("Paid orders survive disabling manual delivery"),OutpostPolicy::ValidateDelivery(Policy,*Progress,false,{Payment.Id},Error));
+    Progress->NativeBills.AddDefaulted();
+    TestFalse(TEXT("Hardware-only policy prevents stranded bills"),OutpostPolicy::ValidateDelivery(Policy,*Progress,true,{},Error));
+    FOutpostProfileState Identity;
+    Identity.Id=TEXT("WorkshopTest.Profile.Ports");
+    Identity.Fingerprint=TEXT("one");
+    auto Peer=Identity;
+    TestTrue(TEXT("Matching world"),Peer.Matches(Identity));
+    Peer.Extensions.Add(TEXT("Other.Extension"));
+    TestFalse(TEXT("Extension change"),Peer.Matches(Identity));
+    Peer=Identity;
+    Peer.Fingerprint=TEXT("two");
+    TestFalse(TEXT("Billing change"),Peer.Matches(Identity));
     return true;
 }
 #endif

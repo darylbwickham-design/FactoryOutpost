@@ -6,6 +6,7 @@
 #include "OutpostCampaignFoundation.h"
 #include "OutpostProfileLibrary.h"
 #include "OutpostProvider.h"
+#include "OutpostProviderRegistry.h"
 #include "FGFactoryColoringTypes.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Net/UnrealNetwork.h"
@@ -794,15 +795,17 @@ bool UOutpostCampaignSite::ClaimBuildingRecipes(const UObject* Context,FName Pro
     const auto* Coordinator=World?World->GetSubsystem<UFactoryWorldPlan>():nullptr;
     const auto* Plan=Coordinator?Coordinator->GetPlan():nullptr;
     if (!State || !Plan || Plan->Stamp.Campaign.IsNone() || Provider.IsNone() || !MakeBuildingProfile ||
-        !Plan->Providers.Contains(Provider) || UOutpostProviderLibrary::Active(Context) ||
+        !Plan->Providers.Contains(Provider) ||
         !Plan->Definitions.ContainsByPredicate([&](const auto& Row){
             return Row.Target==TEXT("FactoryOutpost.Sites") && Row.Field==TEXT("CampaignRecipeProvider")
                 && Row.Id.ToString().StartsWith(Provider.ToString()+TEXT(".")) && Plan->Reachable.Contains(Row.Id);
         }) || (!State->RecipeProvider.IsNone() && (State->RecipeProvider!=Provider ||
             State->CampaignBuildingProfile!=MakeBuildingProfile))) return false;
-    auto* Test=MakeBuildingProfile(State);
-    TArray<FString> Issues;
-    if (!Test || !Test->Validate(Issues)) return false;
+    auto* Registry=World->GetSubsystem<UOutpostProviderRegistry>();
+    if (!Registry) return false;
+    if (Registry->bClaim && State->RecipeProvider==Provider && State->CampaignBuildingProfile==MakeBuildingProfile) return true;
+    FString Why;
+    if (!Registry->StageClaim(Provider,MakeBuildingProfile(State),*Plan,Why)) return false;
     State->RecipeProvider=Provider;
     State->CampaignBuildingProfile=MakeBuildingProfile;
     return true;
@@ -811,7 +814,9 @@ void UOutpostCampaignSite::ReleaseBuildingRecipes(const UObject* Context,FName P
 {
     auto* World=Context?Context->GetWorld():nullptr;
     auto* State=World?World->GetSubsystem<UOutpostWorldSubsystem>():nullptr;
-    if (!State || State->RecipeProvider!=Provider || State->ActiveProvider) return;
+    if (!State || State->RecipeProvider!=Provider || !State->CampaignBuildingProfile) return;
+    if (auto* Registry=World->GetSubsystem<UOutpostProviderRegistry>(); Registry && Registry->bClaim)
+        Registry->Undo();
     State->RecipeProvider=NAME_None;
     State->CampaignBuildingProfile=nullptr;
 }

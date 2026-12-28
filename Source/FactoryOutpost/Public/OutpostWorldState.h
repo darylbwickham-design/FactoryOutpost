@@ -8,6 +8,7 @@
 #include "FactoryWorldPlan.h"
 #include "FactoryActorBinding.h"
 #include "OutpostSettlement.h"
+#include "OutpostProviderRegistry.h"
 #include "OutpostWorldState.generated.h"
 
 class AFGBuildableTradingPost;
@@ -170,9 +171,15 @@ public:
 protected:
     virtual void Init() override;
 private:
+    friend class UOutpostProviderRegistry;
     bool ActivateProvider(FString& Error);
-    UPROPERTY(Replicated, SaveGame) FString ProfileFingerprint;
-    UPROPERTY(Replicated, SaveGame) FFactoryPlanStamp BoundPlan;
+    bool BindProvider(FString& Error);
+    void RefuseBinding(const FString& Error);
+    bool Started=false;
+    bool BindingFailed=false;
+    UPROPERTY(ReplicatedUsing=RulesReplicated, SaveGame) FOutpostProfileState ProviderState;
+    UPROPERTY(ReplicatedUsing=RulesReplicated, SaveGame) FString ProfileFingerprint;
+    UPROPERTY(ReplicatedUsing=RulesReplicated, SaveGame) FFactoryPlanStamp BoundPlan;
     void Refresh();
     FOutpostSiteState& FindOrCreateCarrierSite(AFGBuildableTradingPost* Hub, AFGBuildableSpaceElevator* Rift);
     void ReconcileSiteActors(FOutpostSiteState& Site);

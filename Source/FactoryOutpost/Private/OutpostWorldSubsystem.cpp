@@ -189,16 +189,17 @@ void UOutpostWorldSubsystem::Deinitialize()
     Super::Deinitialize();
 }
 
-void UOutpostWorldSubsystem::InstallNativeBuildingReplacements()
+bool UOutpostWorldSubsystem::InstallNativeBuildingReplacements()
 {
-    if (!ReplacedDescriptors.IsEmpty() || FParse::Param(FCommandLine::Get(),TEXT("FactoryOutpostNativeControl"))
-        || FPluginModuleLoader::IsMainMenuWorld(GetWorld()) || !FPluginModuleLoader::ShouldLoadModulesForWorld(GetWorld())) return;
+    if (!ReplacedDescriptors.IsEmpty()) return true;
+    if (FParse::Param(FCommandLine::Get(),TEXT("FactoryOutpostNativeControl"))
+        || FPluginModuleLoader::IsMainMenuWorld(GetWorld()) || !FPluginModuleLoader::ShouldLoadModulesForWorld(GetWorld())) return true;
     const auto* State=AOutpostWorldState::Get(this);
-    if (!State||!State->SupportsWorldPlan()||UOutpostCampaignSite::HasRecipeProvider(this)) return;
+    if (!State||!State->SupportsWorldPlan()||UOutpostCampaignSite::HasRecipeProvider(this)) return false;
     if (!AOutpostDisplay::HasRigSource())
     {
         UE_LOG(LogFactoryOutpost,Warning,TEXT("Standalone rig unavailable; native building descriptors retained."));
-        return;
+        return false;
     }
     const TCHAR* Recipes[]={
         TEXT("/Game/FactoryGame/Recipes/Buildings/Recipe_TradingPost.Recipe_TradingPost_C"),
@@ -208,21 +209,21 @@ void UOutpostWorldSubsystem::InstallNativeBuildingReplacements()
         TEXT("/FactoryOutpost/Buildings/Build_Rift.Build_Rift_C")};
     UClass* Descriptors[2]={}; UClass* Originals[2]={}; UClass* Replacements[2]={};
     const auto* Field=FindFProperty<FClassProperty>(UFGBuildingDescriptor::StaticClass(),TEXT("mBuildableClass"));
-    if (!Field) return;
+    if (!Field) return false;
     for (int32 I=0;I<2;++I)
     {
         auto* Recipe=LoadClass<UFGRecipe>(nullptr,Recipes[I]);
         Replacements[I]=LoadClass<AFGBuildable>(nullptr,Classes[I]);
-        if (!Recipe || !Replacements[I]) return;
+        if (!Recipe || !Replacements[I]) return false;
         const auto Products=UFGRecipe::GetProducts(Recipe);
-        if (Products.Num()!=1 || !Products[0].ItemClass || !Products[0].ItemClass->IsChildOf(UFGBuildingDescriptor::StaticClass())) return;
+        if (Products.Num()!=1 || !Products[0].ItemClass || !Products[0].ItemClass->IsChildOf(UFGBuildingDescriptor::StaticClass())) return false;
         Descriptors[I]=Products[0].ItemClass.Get();
         Originals[I]=Cast<UClass>(Field->GetObjectPropertyValue_InContainer(Descriptors[I]->GetDefaultObject()));
         // Reject another replacement owner rather than choosing by load order.
         if (!Originals[I] || Replacements[I]->GetSuperClass()!=Originals[I])
         {
             UE_LOG(LogFactoryOutpost,Error,TEXT("Building descriptor already has another replacement: %s"),*GetPathNameSafe(Originals[I]));
-            return;
+            return false;
         }
     }
     // The Rift alone gets the centre socket. Keep the original elevator recipe, native
@@ -267,6 +268,7 @@ void UOutpostWorldSubsystem::InstallNativeBuildingReplacements()
     }
     // Retain the original recipe and item descriptor identities, costs and unlocks.
     UE_LOG(LogFactoryOutpost,Display,TEXT("Native HUB and elevator descriptors now construct Outpost/Rift; recipe identities retained."));
+    return true;
 }
 
 FString UOutpostWorldSubsystem::CaptureNativeBuildings()

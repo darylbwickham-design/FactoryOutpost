@@ -1,5 +1,6 @@
 #include "OutpostGameWorldModule.h"
 #include "OutpostProvider.h"
+#include "OutpostProviderRegistry.h"
 #include "OutpostWorldState.h"
 #include "OutpostSettingsRemoteCall.h"
 #include "FactoryWorldPlan.h"
@@ -33,7 +34,11 @@ void UOutpostGameWorldModule::DispatchLifecycleEvent(ELifecyclePhase Phase)
         // pose-dependent obstruction is exposed separately by GetSettledBoxes.
         Rift.Bounds = FBox(FVector(-4000., -4000., -500.), FVector(4000., 4000., 20000.));
         for (const auto& Port : UOutpostLayoutLibrary::GetConveyorAnchors(100.f)) Rift.PhysicalPorts.Add(Port.Id);
-        if (Coordinator->RegisterProvider(Provider, Error)) UOutpostProviderLibrary::Collect(*GetWorld());
+        if (Coordinator->RegisterProvider(Provider, Error))
+        {
+            UOutpostProviderLibrary::Collect(*GetWorld());
+            GetWorld()->GetSubsystem<UOutpostProviderRegistry>()->Collect(Error);
+        }
     }
     if (Coordinator && Phase == ELifecyclePhase::INITIALIZATION &&
         Coordinator->Freeze(UFactoryWorldPlan::StartupSelection(), Error)) Coordinator->Apply(nullptr, Error);

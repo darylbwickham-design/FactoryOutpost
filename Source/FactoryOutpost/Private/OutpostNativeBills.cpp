@@ -1,4 +1,5 @@
 #include "OutpostWorldState.h"
+#include "OutpostPolicy.h"
 #include "OutpostCampaignSite.h"
 #include "FGGamePhase.h"
 #include "FGGamePhaseManager.h"
@@ -137,6 +138,15 @@ static UFGRecipe* ConstructionRecipe(bool Hub,bool Replacement)
         TEXT("/FactoryOutpost/Buildings/Recipe_Outpost.Recipe_Outpost_C")};
     auto* Class=LoadClass<UFGRecipe>(nullptr,Replacement?Outpost[Hub]:Native[Hub]);
     return Class?Class->GetDefaultObject<UFGRecipe>():nullptr;
+}
+
+bool OutpostPolicy::SeedConstructionBill(bool Hub,FOutpostConstructionBill& Bill)
+{
+    const auto* Recipe=ConstructionRecipe(Hub,false);
+    if (!Recipe || Recipe->GetIngredients().IsEmpty()) return false;
+    Bill.Hub=Hub;
+    Bill.Cost=Recipe->GetIngredients();
+    return true;
 }
 
 bool AOutpostWorldState::ValidateConstructionBills(const UOutpostProfile& Profile,TArray<FString>& Errors) const

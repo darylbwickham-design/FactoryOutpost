@@ -108,4 +108,5 @@ public:
     bool AcceptsPadOccupant(FName PadId,const AActor* Occupant) const;
     UFUNCTION(BlueprintCallable, Category="Factory Outpost")
     bool Validate(TArray<FString>& Errors) const;
+    bool ValidatePolicy(TArray<FString>& Errors,bool RequireNativeDelivery) const;
 };

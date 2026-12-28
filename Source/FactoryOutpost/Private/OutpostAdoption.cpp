@@ -123,7 +123,7 @@ bool AOutpostWorldState::AdoptVanillaBuilding(AFGBuildable* Building,bool Previe
 
 void AOutpostWorldState::RestoreAdoptedBuildings()
 {
-    if (SaveSchema!=1 || UOutpostCampaignSite::HasRecipeProvider(this)) return;
+    if (SaveSchema!=1 || !SupportsWorldPlan() || UOutpostCampaignSite::HasRecipeProvider(this)) return;
     for (auto& Building:AdoptedBuildings)
     {
         if (!IsValid(Building) || Building->GetIsDismantled() || Building->FindComponentByClass<UOutpostCarrierComponent>())

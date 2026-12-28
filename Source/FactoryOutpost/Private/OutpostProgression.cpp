@@ -1,6 +1,7 @@
 #include "OutpostWorldState.h"
 #include "OutpostCampaignSite.h"
 #include "OutpostProvider.h"
+#include "OutpostPolicy.h"
 #include "OutpostCampaignFoundation.h"
 #include "OutpostShell.h"
 #include "FGRecipe.h"
@@ -223,9 +224,13 @@ bool AOutpostWorldState::SetProgression(FName ProviderId, const UOutpostProfile&
         return false;
     }
     if (!Profile.Validate(Errors)) return false;
-    if (!Profile.Orders.IsEmpty() && (!GetBuildingProfile() || !GetBuildingProfile()->IsFeatureEnabled(EOutpostFeature::ManualDelivery)))
+    const auto* Registry=GetWorld()->GetSubsystem<UOutpostProviderRegistry>();
+    const auto* Policy=PreparingProvider && Registry?Registry->Pending.Get():Active;
+    FString DeliveryError;
+    if (!OutpostPolicy::ValidateDelivery(Policy,Profile,GetBuildingProfile() &&
+        GetBuildingProfile()->IsFeatureEnabled(EOutpostFeature::ManualDelivery),CompletedOrders,DeliveryError))
     {
-        Errors.Add(TEXT("Enable manual delivery before applying custom shipments."));
+        Errors.Add(DeliveryError);
         return false;
     }
     TGuardValue<bool> Guard(ApplyingRules, true);
@@ -455,7 +460,7 @@ bool AOutpostWorldState::SubmitOrder(FName OrderId, AFGCharacterPlayer* Player, 
     }
     for (const auto& Cost : Order->Cost)
         if (Inventory->GetNumItems(Cost.ItemClass) < Cost.Amount)
-            Errors.Add(FString::Printf(TEXT("Missing %d Ã— %s."), Cost.Amount - Inventory->GetNumItems(Cost.ItemClass),
+            Errors.Add(FString::Printf(TEXT("Missing %d x %s."), Cost.Amount - Inventory->GetNumItems(Cost.ItemClass),
                 *GetNameSafe(Cost.ItemClass.Get())));
     if (!Errors.IsEmpty()) return false;
 

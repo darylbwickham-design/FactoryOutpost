@@ -9,7 +9,7 @@ UENUM(BlueprintType)
 enum class EOutpostControl : uint8 { Native, Provider, Disabled };
 
 UENUM(BlueprintType)
-enum class EOutpostField : uint8 { OrderAmount, Input, Pad, Feature, Tier, Movement };
+enum class EOutpostField : uint8 { OrderAmount, Input, Pad, Feature, Tier, Movement, LinkedStorageRange, NativeAmount, ConstructionAmount };
 
 USTRUCT(BlueprintType)
 struct FACTORYOUTPOST_API FOutpostChange
