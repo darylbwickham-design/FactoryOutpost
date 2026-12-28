@@ -42,11 +42,6 @@ bool UOutpostProfile::AcceptsPadOccupant(FName PadId,const AActor* Occupant) con
 
 bool UOutpostProfile::Validate(TArray<FString>& Errors) const
 {
-    return ValidatePolicy(Errors,true);
-}
-
-bool UOutpostProfile::ValidatePolicy(TArray<FString>& Errors,bool RequireNativeDelivery) const
-{
     Errors.Reset();
     if (Orders.Num()>128 || Tiers.Num()>1024 || Inputs.Num()>6 || Pads.Num()>12 || Features.Num()>17)
     { Errors.Add(TEXT("Profile exceeds the supported hardware or progression limits.")); return false; }
@@ -83,7 +78,7 @@ bool UOutpostProfile::ValidatePolicy(TArray<FString>& Errors,bool RequireNativeD
     }
     bool AnyInput = false;
     for (const auto& Anchor : Anchors) AnyInput |= IsInputEnabled(Anchor.Id);
-    if (RequireNativeDelivery && !IsFeatureEnabled(EOutpostFeature::ManualDelivery)
+    if (!IsFeatureEnabled(EOutpostFeature::ManualDelivery)
         && !AnyInput
         && !IsFeatureEnabled(EOutpostFeature::LinkedStorage))
         Errors.Add(TEXT("At least one delivery method must remain enabled."));

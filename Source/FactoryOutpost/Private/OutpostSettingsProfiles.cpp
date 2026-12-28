@@ -1,5 +1,6 @@
 #include "OutpostSettingsProfiles.h"
 
+#include "FactorySettings.h"
 #include "JsonObjectConverter.h"
 #include "OutpostWorldState.h"
 
@@ -26,14 +27,14 @@ bool Decode(const FString& Json, T& Value, FString& Error)
 }
 
 template<class T>
-FOutpostSetting Structured(FName Id, const TCHAR* Section, const TCHAR* Label, const TCHAR* Help)
+FFactorySetting Structured(FName Id, const TCHAR* Section, const TCHAR* Label, const TCHAR* Help)
 {
-    FOutpostSetting Field;
+    FFactorySetting Field;
     Field.Id = Id;
     Field.Section = Section;
     Field.Label = Label;
     Field.Help = Help;
-    Field.Type = EOutpostSettingType::Structured;
+    Field.Type = EFactorySettingType::Structured;
     Field.Default = Encode(T{});
     Field.Normalize = [](FString& Json, FString& Error)
     {
@@ -53,7 +54,7 @@ bool Report(bool bSuccess, const TArray<FString>& Errors, FString& Error)
 }
 }
 
-void AOutpostWorldState::BindSettings(TArray<FOutpostSetting>& Settings, FResolveOutpost Resolve)
+void AOutpostWorldState::BindSettings(UFactorySettings& Settings, FResolveOutpost Resolve)
 {
     auto Notify = [Resolve]
     {
@@ -69,13 +70,13 @@ void AOutpostWorldState::BindSettings(TArray<FOutpostSetting>& Settings, FResolv
         };
     };
 
-    FOutpostSetting Range;
+    FFactorySetting Range;
     Range.Id = TEXT("FactoryOutpost.Buildings.StorageRange");
     Range.Section = TEXT("Outpost buildings");
     Range.Label = TEXT("Linked storage range");
     Range.Help = TEXT("Distance in metres from a Rift intake. Unlink affected containers before reducing the range.");
     Range.Default = TEXT("35.0");
-    Range.Type = EOutpostSettingType::Number;
+    Range.Type = EFactorySettingType::Number;
     Range.Minimum = 1.0;
     Range.Maximum = 1000.0;
     Range.Read = [Resolve]

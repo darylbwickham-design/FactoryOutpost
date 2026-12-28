@@ -32,7 +32,6 @@ private:
     friend class UOutpostCampaignSite;
     friend class AOutpostWorldState;
     friend class UOutpostProviderLibrary;
-    friend class UOutpostProviderRegistry;
     UPROPERTY(Transient) TMap<FName,TObjectPtr<class UOutpostProvider>> Candidates;
     UPROPERTY(Transient) TObjectPtr<class UOutpostProvider> ActiveProvider;
     FString ActiveHash;
@@ -41,7 +40,7 @@ private:
     bool CaptureHubFixture(TSharedRef<class FJsonObject> Report);
     void CaptureNativeSendUI(class AFGBuildableSpaceElevator* Elevator,TSharedRef<class FJsonObject> Report);
     bool CaptureCampaign(class AFGBuildableSpaceElevator* Elevator,TSharedRef<class FJsonObject> Report);
-    bool InstallNativeBuildingReplacements();
+    void InstallNativeBuildingReplacements();
     UPROPERTY(Transient) TArray<TObjectPtr<UClass>> ReplacedDescriptors;
     UPROPERTY(Transient) TArray<TObjectPtr<UClass>> OriginalBuildClasses;
     UPROPERTY(Transient) TArray<TObjectPtr<UClass>> ReplacementBuildClasses;

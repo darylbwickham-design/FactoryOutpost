@@ -1,9 +1,9 @@
 #include "OutpostGameWorldModule.h"
 #include "OutpostProvider.h"
-#include "OutpostProviderRegistry.h"
 #include "OutpostWorldState.h"
 #include "OutpostSettingsRemoteCall.h"
-#include "OutpostPlan.h"
+#include "FactoryWorldPlan.h"
+#include "FactorySettings.h"
 #include "OutpostCampaignSite.h"
 #include "OutpostLayoutLibrary.h"
 
@@ -16,17 +16,16 @@ UOutpostGameWorldModule::UOutpostGameWorldModule()
 
 void UOutpostGameWorldModule::DispatchLifecycleEvent(ELifecyclePhase Phase)
 {
-    auto* Coordinator = GetWorld()->GetSubsystem<UOutpostPlan>();
+    auto* Coordinator = GetWorld()->GetSubsystem<UFactoryWorldPlan>();
     FString Error;
     if (Coordinator && Phase == ELifecyclePhase::CONSTRUCTION)
     {
-        if (auto* Bridge = UOutpostPlan::Bridge())
+        if (auto* Settings = GetWorld()->GetSubsystem<UFactorySettings>())
         {
-            TArray<FOutpostSetting> Fields;
-            AOutpostWorldState::BindSettings(Fields, [this] { return AOutpostWorldState::Get(GetWorld()); });
-            Bridge->Settings(GetWorld(),MoveTemp(Fields));
+            Settings->AddStartupSelection();
+            AOutpostWorldState::BindSettings(*Settings, [this] { return AOutpostWorldState::Get(GetWorld()); });
         }
-        auto Provider = UOutpostPlan::NativeProvider(GetOwnerModReference(), TEXT("FactoryOutpost.Sites"));
+        auto Provider = UFactoryWorldPlan::NativeProvider(GetOwnerModReference(), TEXT("FactoryOutpost.Sites"));
         auto& Rift = Provider.Definitions.AddDefaulted_GetRef();
         Rift.Id = TEXT("FactoryOutpost.Layout.Rift");
         Rift.bEntry = true;
@@ -34,14 +33,10 @@ void UOutpostGameWorldModule::DispatchLifecycleEvent(ELifecyclePhase Phase)
         // pose-dependent obstruction is exposed separately by GetSettledBoxes.
         Rift.Bounds = FBox(FVector(-4000., -4000., -500.), FVector(4000., 4000., 20000.));
         for (const auto& Port : UOutpostLayoutLibrary::GetConveyorAnchors(100.f)) Rift.PhysicalPorts.Add(Port.Id);
-        if (Coordinator->RegisterProvider(Provider, Error))
-        {
-            UOutpostProviderLibrary::Collect(*GetWorld());
-            GetWorld()->GetSubsystem<UOutpostProviderRegistry>()->Collect(Error);
-        }
+        if (Coordinator->RegisterProvider(Provider, Error)) UOutpostProviderLibrary::Collect(*GetWorld());
     }
     if (Coordinator && Phase == ELifecyclePhase::INITIALIZATION &&
-        !Coordinator->Finish(Error) && Error.IsEmpty()) Error=TEXT("Outpost setup failed.");
+        Coordinator->Freeze(UFactoryWorldPlan::StartupSelection(), Error)) Coordinator->Apply(nullptr, Error);
     if (!Error.IsEmpty()) UE_LOG(LogTemp, Error, TEXT("Factory Outpost world plan: %s"), *Error);
     Super::DispatchLifecycleEvent(Phase);
 }

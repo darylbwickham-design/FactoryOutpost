@@ -22,6 +22,11 @@
       "SemVersion": "^3.12.1"
     },
     {
+      "Name": "FactoryParts",
+      "Enabled": true,
+      "SemVersion": "^0.4.1"
+    },
+    {
       "Name": "ProceduralMeshComponent",
       "Enabled": true
     }

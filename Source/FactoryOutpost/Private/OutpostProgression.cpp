@@ -1,7 +1,6 @@
 #include "OutpostWorldState.h"
 #include "OutpostCampaignSite.h"
 #include "OutpostProvider.h"
-#include "OutpostPolicy.h"
 #include "OutpostCampaignFoundation.h"
 #include "OutpostShell.h"
 #include "FGRecipe.h"
@@ -224,13 +223,9 @@ bool AOutpostWorldState::SetProgression(FName ProviderId, const UOutpostProfile&
         return false;
     }
     if (!Profile.Validate(Errors)) return false;
-    const auto* Registry=GetWorld()->GetSubsystem<UOutpostProviderRegistry>();
-    const auto* Policy=PreparingProvider && Registry?Registry->Pending.Get():Active;
-    FString DeliveryError;
-    if (!OutpostPolicy::ValidateDelivery(Policy,Profile,GetBuildingProfile() &&
-        GetBuildingProfile()->IsFeatureEnabled(EOutpostFeature::ManualDelivery),CompletedOrders,DeliveryError))
+    if (!Profile.Orders.IsEmpty() && (!GetBuildingProfile() || !GetBuildingProfile()->IsFeatureEnabled(EOutpostFeature::ManualDelivery)))
     {
-        Errors.Add(DeliveryError);
+        Errors.Add(TEXT("Enable manual delivery before applying custom shipments."));
         return false;
     }
     TGuardValue<bool> Guard(ApplyingRules, true);
@@ -460,7 +455,7 @@ bool AOutpostWorldState::SubmitOrder(FName OrderId, AFGCharacterPlayer* Player, 
     }
     for (const auto& Cost : Order->Cost)
         if (Inventory->GetNumItems(Cost.ItemClass) < Cost.Amount)
-            Errors.Add(FString::Printf(TEXT("Missing %d x %s."), Cost.Amount - Inventory->GetNumItems(Cost.ItemClass),
+            Errors.Add(FString::Printf(TEXT("Missing %d Ã— %s."), Cost.Amount - Inventory->GetNumItems(Cost.ItemClass),
                 *GetNameSafe(Cost.ItemClass.Get())));
     if (!Errors.IsEmpty()) return false;
 
@@ -479,9 +474,9 @@ bool AOutpostWorldState::SubmitOrder(FName OrderId, AFGCharacterPlayer* Player, 
     else PendingRiftMovements.Append(Order->Movements);
     ForceNetUpdate();
     OnOrderCommitted.Broadcast(OrderId, DeliverySite);
-    if (auto* Plan=GetWorld()->GetSubsystem<UOutpostPlan>())
+    if (auto* Plan=GetWorld()->GetSubsystem<UFactoryWorldPlan>())
     {
-        FOutpostCommittedEvent Event;
+        FFactoryCommittedEvent Event;
         Event.Id=OrderId;
         Event.Source=DeliverySite;
         Event.Transaction=FGuid::NewGuid();
