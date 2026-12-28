@@ -36,7 +36,7 @@ inline bool RegisterPrimary(UGameWorldModule* Source,FString& Error)
     Entry.Track=A->Track;
     Entry.bEntry=true;
     Entry.bEndsTrack=true;
-    Entry.Shipment=EFactoryShipmentAction::Order;
+    Entry.Shipment=EOutpostShipmentAction::Order;
     Entry.Order=Job.Id;
     Entry.Movement=TEXT("FactoryOutpost.Rift.Motion.2");
     auto* Registry=Source->GetWorld()->GetSubsystem<UOutpostProviderRegistry>();
@@ -85,7 +85,7 @@ inline bool RegisterWorkshop(UObject* WorldContext,FString& Error)
     Step.bEntry=true;
     Step.bEndsTrack=true;
     Step.Track=Manifest->Track;
-    Step.Shipment=EFactoryShipmentAction::Order;
+    Step.Shipment=EOutpostShipmentAction::Order;
     Step.Order=Order.Id;
     Step.Movement=TEXT("FactoryOutpost.Rift.Motion.2");
     // SubmitOrder owns this payment. The guide references the order by ID.

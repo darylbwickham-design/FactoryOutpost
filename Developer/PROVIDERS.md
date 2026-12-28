@@ -66,7 +66,7 @@ The original `UOutpostProviderLibrary::RegisterOutpost` and `UOutpostCampaignSit
 
 ## Independent smoke test
 
-Use the [corrected FoundryLab example](https://github.com/darylbwickham-design/FactoryOutpost/wiki/FoundryLab-1-1). The historical file `Developer/FoundryLabExample.h` still names the Parts enum twice. In a consumer copy, change both `EFactoryShipmentAction::Order` references to `EOutpostShipmentAction::Order`. This is necessary even when calling only RegisterService because the compiler parses the whole header.
+Copy [FoundryLabExample.h](FoundryLabExample.h) into the consumer module. See the [FoundryLab walkthrough](https://github.com/darylbwickham-design/FactoryOutpost/wiki/FoundryLab-1-1) for registration options and expected results.
 
 Follow the [C++ walkthrough](https://github.com/darylbwickham-design/FactoryOutpost/wiki/Cpp) in an independent FoundryLab world module. Run each row in a fresh normal world. For service tests stage [FoundryLab.Profile.Service.json](FoundryLab.Profile.Service.json) as described above.
 
