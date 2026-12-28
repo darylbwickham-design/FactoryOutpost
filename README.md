@@ -1,14 +1,14 @@
 # Factory Outpost
 
-**Development 0.11.4-dev · API 1.1 · Satisfactory CL 588266**
+**Development 0.11.4-dev Â· API 1.1 Â· Satisfactory CL 588266**
 
 Outpost and Rift replace HUB and Space Elevator presentation. Native progression stays active in ordinary worlds unless a provider explicitly requests changes. Third-party mods can define services, milestones, orders and field-level balance changes without depending on a particular campaign.
 
-[Wiki](https://github.com/darylbwickham-design/FactoryOutpost/wiki) · [Setup](https://github.com/darylbwickham-design/FactoryOutpost/wiki/Setup) · [Public API](https://github.com/darylbwickham-design/FactoryOutpost/wiki/Reference) · [Provider guide](Developer/PROVIDERS.md) · [Troubleshooting and verification limits](https://github.com/darylbwickham-design/FactoryOutpost/wiki/Diagnostics)
+[Wiki](https://github.com/darylbwickham-design/FactoryOutpost/wiki) Â· [Setup](https://github.com/darylbwickham-design/FactoryOutpost/wiki/Setup) Â· [Public API](https://github.com/darylbwickham-design/FactoryOutpost/wiki/Reference) Â· [Provider guide](Developer/PROVIDERS.md) Â· [Troubleshooting and verification limits](https://github.com/darylbwickham-design/FactoryOutpost/wiki/Diagnostics)
 
 ## Start from source
 
-Use the development branch with the matching SML SDK. The [plugin descriptor](FactoryOutpost.uplugin) requires SML ^3.12.1 and FactoryParts ^0.4.1. This source checkpoint needs the shared FactoryParts world-plan API. Match the development source and packaged versions on all roles. The historical tag is a separate checkpoint.
+Use the development branch with the matching SML SDK. The [plugin descriptor](FactoryOutpost.uplugin) requires SML ^3.12.1 as its only mod dependency. ProceduralMeshComponent ships with the engine. Read the [standalone and optional bridge guide](Developer/STANDALONE.md) before upgrading. This source revision still needs a clean build and in-game qualification. Older 0.11.4 binaries require Parts. Match the development source and packaged versions on all roles. The historical tag is a separate checkpoint.
 
 1. Place this checkout at `Mods/FactoryOutpost` in a matching mod development project. Keep the folder and mod reference spelled FactoryOutpost.
 2. From that directory run `py -3 BuildAssets/restore_lance.py` on Windows with Python 3.11 or newer. On other systems use an equivalent Python interpreter. The script verifies the eight tracked [rig parts](BuildAssets/LanceParts) and writes Content/Lance.bin. Never commit the assembled file.
@@ -24,6 +24,7 @@ See [FoundryLabExample.h](Developer/FoundryLabExample.h), [service settings](Dev
 Run from this directory after restoring the rig. The last command uses the Visual Studio x64 developer prompt.
 
 ```powershell
+py -3 Developer/verify-standalone.py
 pwsh -NoProfile -File Developer/verify-provider.ps1
 node Developer/verify_outpost.cjs
 cl /nologo /std:c++20 /Zs Developer/OutpostProviderRules.test.cpp
