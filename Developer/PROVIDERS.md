@@ -6,9 +6,9 @@ Use [OutpostProviderRegistry.h](../Source/FactoryOutpost/Public/OutpostProviderR
 
 ## Registration
 
-1. Declare the FactoryOutpost dependency in your plugin and module. Create a `UOutpostProfileAsset` under your own plugin mount. Set `Plugin` to the mod reference, for example `FoundryLab`. Use stable names such as `FoundryLab.Provider` and `FoundryLab.Profile.Workshop` for `ProviderId` and `ProfileId`. Use schema 1, API major 1, minimum minor 1 and positive `ContentRevision`. A minimum minor greater than the available minor fails. Keep stable IDs within 128 characters. Use letters, digits, dots, underscores and hyphens with no empty segments.
+1. Declare the FactoryOutpost dependency in your plugin and module. Create a `UOutpostProfileAsset` under your own plugin mount. Set `Plugin` to the mod reference, for example `FoundryLab`. Use stable names such as `FoundryLab.Provider` and `FoundryLab.Profile.Workshop` for `ProviderId` and `ProfileId`. Use schema 1, API major 1, minimum minor 1 and positive `ContentRevision`. MinApiMinor must be 0 or 1. Keep stable IDs within 128 characters. Use letters, digits, dots, underscores and hyphens with no empty segments.
 2. Either tick `RequestActivation` and cook the asset and its references, or pass it to the registry on all roles during SML world module `CONSTRUCTION`. Asset Registry discovery visits mounted assets in package order. The activation flag defaults off. Explicit registration can use a transient asset. The supplied module must own the declared plugin. Repeating the same object is safe. Distinct active objects with the same profile ID fail.
-3. Leave `Campaign` empty for a normal world. A named scope must equal the startup selection. It requires a matching primary offer or a bridged campaign. A profile cannot choose a campaign. Out-of-scope registration succeeds without activation. An unrelated mod and an unrequested asset leave default gameplay intact.
+3. Leave `Campaign` empty for a normal world. For a typed campaign profile, use the exact selection supplied by a primary in the shared plan. A profile cannot choose a campaign. Never pair an active legacy Outpost manifest with typed registration. Prepare rejects that combination. Out-of-scope registration succeeds without activation. An unrelated mod and an unrequested asset leave default gameplay intact.
 4. Use `RegisterProfile` for Replace and `RegisterExtension` for Extend. Both are Blueprint callable on the world subsystem. Check the returned status and error. `Validate` checks manifest shape. Dependencies, grants, references, delivery routes and world state are checked later. Subscribe to `OnProfileReady` before initialization or check `IsProfileReady` first. Read `GetEffectiveProfile`, `GetOrders`, `GetGuide` and `GetDiagnostics`. Treat ready as a notification. Keep payments and unlocks in a single authoritative commit path.
 
 ```cpp
@@ -21,7 +21,7 @@ if (!Registry || !Registry->RegisterProfile(this, MyCookedAsset, Error))
 }
 ```
 
-Blueprint authors use Get World Subsystem, Register Profile or Register Extension and the same event and queries. Data-only mods can fill the fields on the assets and use discovery. Include every soft reference in the cook. If activation is mandatory even when the supplying plugin is absent, set a matching `RequiredProfile` in Game.ini on all roles or, in a bridged installation, require the profile's binding definition from your FactoryParts pack.
+Blueprint authors use Get World Subsystem, Register Profile or Register Extension and the same event and queries. Data-only mods can fill the fields on the assets and use discovery. Include every soft reference in the cook. If activation is mandatory even when the supplying plugin is absent, set `RequiredProfile` in Game.ini on all roles to the exact replacement ID. This pin cannot select or require an extension. For a mandatory extension in a bridged installation, require its binding definition from your FactoryParts pack.
 
 ```ini
 [FactoryOutpost.Startup]
@@ -40,7 +40,7 @@ This setting requires an already requested replacement. It cannot select an asse
 
 ## Field changes
 
-Use typed `Settings` or opt into `ReadSettingsPatch` and stage a UTF-8 file at `Content/Outpost/Profiles/<ProfileId>.json` as UFS content in the declaring plugin. See the [schema](outpost-settings.schema.json) and [working example](FoundryLab.Profile.Service.json). A requested file is mandatory. Limits are 64 KiB, 1–256 JSON rows and 256 typed plus JSON edits per request. Match schema, profile and revision. Use only `replace` and integer values. Supply an item descriptor class path only for amount changes. All other targets use their exact IDs.
+Use typed `Settings` or opt into `ReadSettingsPatch` and stage a UTF-8 file at `Content/Outpost/Profiles/<ProfileId>.json` as UFS content in the declaring plugin. See the [schema](outpost-settings.schema.json) and [sample file](FoundryLab.Profile.Service.json). A requested file is mandatory. Limits are 64 KiB, 1–256 JSON rows and 256 typed plus JSON edits per request. Match schema, profile and revision. Use only `replace` and integer values. Supply an item descriptor class path only for amount changes. All other targets use their exact IDs.
 
 | Field | Target | Value |
 |---|---|---|
@@ -58,7 +58,7 @@ The registry copies each source domain and collects additions in profile ID orde
 
 ## Activation and saves
 
-Standalone Outpost resolves its own layout and requests. Only FactoryOutpost.Sites version 1 is available locally. In a bridged world FactoryParts supplies the only world plan. Registration closes at freeze. Each active 1.1 request contributes pack `<ProfileId>` with definition `<ProfileId>.OutpostBinding` requiring `FactoryOutpost.Profiles.Resolve`. An independent consumer can put the binding ID in its own definition's `Requires`. The resolver pack is conditional. It requires `FactoryOutpost.Sites` and uses the existing Rift layout. During Prepare, Outpost rejects active errors, competing replacements, missing requirements, wrong revisions, conflicting writes and invalid final data. Apply stages the choice. Undo releases it. An explicit invalid request blocks activation.
+Standalone Outpost resolves its own layout and requests. Only FactoryOutpost.Sites version 1 is available locally. In a bridged world FactoryParts supplies the only world plan. Registration closes at freeze. Each active 1.1 request contributes pack `<ProfileId>` with definition `<ProfileId>.OutpostBinding` requiring `FactoryOutpost.Profiles.Resolve`. A bridged consumer can put the binding ID in its own definition's `Requires`. The resolver pack is conditional. It requires `FactoryOutpost.Sites` and uses the existing Rift layout. During Prepare, Outpost rejects active errors, competing replacements, missing requirements, wrong revisions, conflicting writes and invalid final data. Apply stages the choice. Undo releases it. An explicit invalid request blocks activation.
 
 On authority, the world state checks the saved plan, profile metadata, fingerprint, occupied pads and installed content before publishing readiness. The replicated profile ID, provider, revision, ordered extensions and fingerprint must match the local plan and effective content on a joining peer. The fingerprint detects changes to resolved data. It is not an authentication mechanism. Keep versions, settings and cooked assets identical across roles. Use a fresh world for a new binding. Unmarked existing saves cannot silently acquire a 1.1 resolver. Keep stable IDs and payment semantics, bump content revisions when changing published data and plan a ledger-preserving migration before changing a bound world. Restart to change provider selection.
 
@@ -66,7 +66,9 @@ The original `UOutpostProviderLibrary::RegisterOutpost` and `UOutpostCampaignSit
 
 ## Independent smoke test
 
-Use [FoundryLabExample.h](FoundryLabExample.h) in an independent FoundryLab world module. Run each row in a fresh normal world. For service tests stage [FoundryLab.Profile.Service.json](FoundryLab.Profile.Service.json) as described above.
+Use the [corrected FoundryLab example](https://github.com/darylbwickham-design/FactoryOutpost/wiki/FoundryLab-1-1). The historical file `Developer/FoundryLabExample.h` still names the Parts enum twice. In a consumer copy, change both `EFactoryShipmentAction::Order` references to `EOutpostShipmentAction::Order`. This is necessary even when calling only RegisterService because the compiler parses the whole header.
+
+Follow the [C++ walkthrough](https://github.com/darylbwickham-design/FactoryOutpost/wiki/Cpp) in an independent FoundryLab world module. Run each row in a fresh normal world. For service tests stage [FoundryLab.Profile.Service.json](FoundryLab.Profile.Service.json) as described above.
 
 | Calls during construction | Expected result |
 |---|---|
@@ -74,6 +76,6 @@ Use [FoundryLabExample.h](FoundryLabExample.h) in an independent FoundryLab worl
 | `FoundryLab::RegisterPrimary(this, Error)` | Native controls, ten-plate `FoundryLab.Plates` order with motion 2 |
 | `FoundryLab::RegisterService(this, false, Error)` | Vanilla base, inlet 06 off, linked range 4200 cm, linked storage still off |
 | Primary plus `RegisterService(this, true, Error)` in either order | Same effective identity both ways, order retained and both permitted edits applied |
-| Two bases, wrong revision, unknown target, missing JSON, unapproved grant or conflicting write | Startup rejected before payment or grant |
+| Two bases, wrong revision, unknown target, missing JSON, unapproved grant or conflicting write | Outpost activation fails. Do not grant anything if the registry never becomes ready. |
 
-Check the order ID through the public order request, then save, reconnect and repeat. Expect one debit and one completion. Compare effective identity and hardware on the authority and client. Change the patch on only one peer and verify rejection. Test a different named scope separately, with the same activation rules. See the [verification record](https://github.com/darylbwickham-design/FactoryOutpost/wiki/Diagnostics) for evidence and remaining game checks.
+Read `GetOrders()` to inspect the definition without paying. For the payment test, add a confirmation UI as in the [terminal example](https://github.com/darylbwickham-design/FactoryOutpost/wiki/Cpp). `RequestOrder` can spend items. Confirm once, reload, then retry the same ID and check for exactly one debit and one completion. Compare effective identity and hardware on the authority and client. Change the patch on only one peer and verify rejection. Test a different named scope separately, with the same activation rules. See the [verification record](https://github.com/darylbwickham-design/FactoryOutpost/wiki/Diagnostics) for evidence and remaining game checks.

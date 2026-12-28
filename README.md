@@ -17,7 +17,9 @@ Use the development branch with the matching SML SDK. The [plugin descriptor](Fa
 
 ## Try an independent consumer
 
-See [FoundryLabExample.h](Developer/FoundryLabExample.h), [service settings](Developer/FoundryLab.Profile.Service.json) and the [schema](Developer/outpost-settings.schema.json). These are developer examples, not an auto-selected campaign. Follow the [C++ setup](https://github.com/darylbwickham-design/FactoryOutpost/wiki/Cpp) or [Blueprint setup](https://github.com/darylbwickham-design/FactoryOutpost/wiki/Blueprint).
+Use the [corrected FoundryLab example](https://github.com/darylbwickham-design/FactoryOutpost/wiki/FoundryLab-1-1). The historical file `Developer/FoundryLabExample.h` still names the Parts enum twice. In a consumer copy, change both `EFactoryShipmentAction::Order` references to `EOutpostShipmentAction::Order`. This is necessary even when calling only RegisterService because the compiler parses the whole header.
+
+See [service settings](Developer/FoundryLab.Profile.Service.json) and the [schema](Developer/outpost-settings.schema.json). These are developer examples, not an auto-selected campaign. Follow the [C++ setup](https://github.com/darylbwickham-design/FactoryOutpost/wiki/Cpp) or [Blueprint setup](https://github.com/darylbwickham-design/FactoryOutpost/wiki/Blueprint).
 
 ## Offline checks
 
