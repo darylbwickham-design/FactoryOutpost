@@ -3,6 +3,7 @@
 #include "OutpostHullComponent.h"
 #include "OutpostDeckGeometry.h"
 #include "OutpostProvider.h"
+#include "OutpostProviderRegistry.h"
 #include "OutpostCampaignSite.h"
 #include "OutpostCampaignFoundation.h"
 #include "Buildables/FGBuildableTradingPost.h"
@@ -674,11 +675,13 @@ FString UOutpostWorldSubsystem::CaptureNativeBuildings()
         DeferExit |= Pending;
         if (Passed && Phases && FParse::Param(FCommandLine::Get(), TEXT("FactoryOutpostSendFixture")))
         {
+            const bool Sequence=FParse::Param(FCommandLine::Get(),TEXT("FactoryOutpostCampaignFixture"));
+            AFGBuildableSpaceElevator* SendingElevator=nullptr;
             for (TActorIterator<AFGBuildableSpaceElevator> It(World); It; ++It)
             {
                 if (!SendFixtureRequested)
                 {
-                    if (!It->IsReadyToUpgrade()) break;
+                    if (!It->IsReadyToUpgrade() || !Phases->GetTargetGamePhase()) break;
                     auto* Controller = World->GetFirstPlayerController();
                     if (!Controller)
                     {
@@ -690,18 +693,27 @@ FString UOutpostWorldSubsystem::CaptureNativeBuildings()
                     SendFixtureRequested = true;
                     UE_LOG(LogFactoryOutpost, Display, TEXT("Native send requested target=%s"), *SendTarget);
                 }
-                CaptureNativeSendUI(*It,Report);
-                if (FParse::Param(FCommandLine::Get(),TEXT("FactoryOutpostCampaignFixture")))
-                    DeferExit |= CaptureCampaign(*It,Report);
+                SendingElevator=*It;
+                CaptureNativeSendUI(SendingElevator,Report);
                 break;
             }
-            const bool Sent = SendFixtureRequested &&
-                GetPathNameSafe(Phases->GetCurrentGamePhase()) == SendTarget;
+            // CaptureCampaign can pay the next bill and replace SendTarget.
+            // Attribute this observation to the request that was in flight.
+            const FString ObservedTarget=SendTarget;
+            if (SendFixtureRequested && Phases->GetCurrentGamePhase() &&
+                GetPathNameSafe(Phases->GetCurrentGamePhase())==ObservedTarget)
+                ConfirmedSendTarget=ObservedTarget;
+            const bool Sent=SendFixtureRequested && !ObservedTarget.IsEmpty() && ConfirmedSendTarget==ObservedTarget;
+            if (Sequence && SendFixtureRequested && IsValid(SendingElevator))
+                DeferExit |= CaptureCampaign(SendingElevator,Report);
             const bool AwaitingSend = SendFixtureRequested &&
-                World->GetTimeSeconds() - SendStartedAt < 180. && (!Sent || World->GetTimeSeconds() - SendStartedAt < 15.);
+                !Phases->GetGameIsCompleted() && World->GetTimeSeconds() - SendStartedAt < 180. &&
+                (ConfirmedSendTarget!=SendTarget || World->GetTimeSeconds() - SendStartedAt < 15.);
             Report->SetBoolField(TEXT("nativeSendPassed"), Sent);
             Report->SetBoolField(TEXT("nativeSendPending"), AwaitingSend);
-            Report->SetStringField(TEXT("nativeSendTarget"), SendTarget);
+            Report->SetStringField(TEXT("nativeSendTarget"), ObservedTarget);
+            Report->SetStringField(TEXT("nativeSendConfirmed"), ConfirmedSendTarget);
+            if (SendTarget!=ObservedTarget) Report->SetStringField(TEXT("nativeSendNextTarget"),SendTarget);
             UE_LOG(LogFactoryOutpost, Display, TEXT("Native send passed=%d pending=%d"), Sent, AwaitingSend);
             DeferExit |= AwaitingSend;
         }
@@ -970,8 +982,34 @@ FString UOutpostWorldSubsystem::CaptureNativeBuildings()
         const auto Pads = UOutpostLayoutLibrary::GetWorkshopAnchors();
         Passed &= Ports.Num() == 6 && Pads.Num() == 12;
         const FTransform Rotation(FRotator(0.f, 90.f, 0.f), FVector(100.f, 200.f, 50.f));
-        Passed &= UOutpostLayoutLibrary::ToWorld(Ports[0], Rotation).GetLocation().Equals(
+        Passed &= Ports.IsValidIndex(0) && UOutpostLayoutLibrary::ToWorld(Ports[0], Rotation).GetLocation().Equals(
             Rotation.TransformPosition(Ports[0].LocalTransform.GetLocation()), .01);
+        Report->SetBoolField(TEXT("profileRuleChecksPassed"),Passed);
+        const auto* Registry=World->GetSubsystem<UOutpostProviderRegistry>();
+        const auto* BoundState=AOutpostWorldState::Get(this);
+        const auto Identity=Registry?Registry->GetEffectiveProfile():FOutpostProfileState{};
+        const auto Diagnostics=Registry?Registry->GetDiagnostics():TArray<FString>{};
+        FString Expected,ExpectedExtension;
+        FParse::Value(FCommandLine::Get(),TEXT("FactoryOutpostExpectedProfile="),Expected);
+        FParse::Value(FCommandLine::Get(),TEXT("FactoryOutpostExpectedExtension="),ExpectedExtension);
+        TArray<TSharedPtr<FJsonValue>> Extensions;
+        for (const auto& Id:Identity.Extensions) Extensions.Add(MakeShared<FJsonValueString>(Id.ToString()));
+        Report->SetArrayField(TEXT("effectiveExtensions"),Extensions);
+        Report->SetNumberField(TEXT("effectiveRevision"),Identity.Revision);
+        const bool ExtensionMatched=ExpectedExtension.IsEmpty() ||
+            (ExpectedExtension.Equals(TEXT("None"),ESearchCase::IgnoreCase)?Identity.Extensions.IsEmpty():
+             Identity.Extensions.ContainsByPredicate([&](FName Id)
+                { return Id.ToString().Equals(ExpectedExtension,ESearchCase::IgnoreCase); }));
+        const bool Bound=Registry && Registry->IsProfileReady() && Diagnostics.IsEmpty() &&
+            BoundState && BoundState->SupportsWorldPlan() && !Identity.Id.IsNone() &&
+            !Identity.ProviderId.IsNone() && !Identity.Fingerprint.IsEmpty() && ExtensionMatched &&
+            Identity.Fingerprint==UOutpostProviderLibrary::ActiveFingerprint(this) &&
+            (Expected.IsEmpty() || Identity.Id.ToString().Equals(Expected,ESearchCase::IgnoreCase));
+        Report->SetStringField(TEXT("effectiveProfile"),Identity.Id.ToString());
+        Report->SetStringField(TEXT("effectiveProvider"),Identity.ProviderId.ToString());
+        Report->SetStringField(TEXT("profileDiagnostics"),FString::Join(Diagnostics,TEXT(" | ")));
+        Report->SetBoolField(TEXT("profileBindingPassed"),Bound);
+        Passed &= Bound;
         Report->SetBoolField(TEXT("profileChecksPassed"), Passed);
         UE_LOG(LogFactoryOutpost, Display, TEXT("Profile checks passed=%d"), Passed);
     }

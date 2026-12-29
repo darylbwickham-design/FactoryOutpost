@@ -26,7 +26,25 @@ bool UOutpostWorldSubsystem::CaptureCampaign(AFGBuildableSpaceElevator* Elevator
     if (World->GetTimeSeconds()-CampaignStartedAt>1200.f)
     { Report->SetBoolField(TEXT("campaignTimedOut"),true); return Publish(false); }
     if (Phases->GetGameIsCompleted())
-    { Report->SetBoolField(TEXT("campaignCompleted"),true); return Publish(false); }
+    {
+        Report->SetBoolField(TEXT("campaignCompleted"),true);
+        bool Valid=CampaignEndingOpened && CampaignHistory.Num()==5 && !Phases->GetTargetGamePhase();
+        TSet<FString> Seen;
+        double Previous=0;
+        for (int32 I=0;I<CampaignHistory.Num();++I)
+        {
+            const auto Row=CampaignHistory[I]->AsObject();
+            const FString Phase=Row->GetStringField(TEXT("phase"));
+            double Serial=0;
+            bool Paid=false;
+            Valid &= !Seen.Contains(Phase) && Row->TryGetNumberField(TEXT("commitSerial"),Serial) &&
+                Serial==Previous+1 && (I==4 || (Row->TryGetBoolField(TEXT("nextBillPaid"),Paid) && Paid));
+            Seen.Add(Phase);
+            Previous=Serial;
+        }
+        Report->SetBoolField(TEXT("campaignChecksPassed"),Valid);
+        return Publish(false);
+    }
     const FString Current=GetPathNameSafe(Phases->GetCurrentGamePhase());
     if (!SendFixtureRequested || Current!=SendTarget)
         return Publish(!SendFixtureRequested || World->GetTimeSeconds()-SendStartedAt<180.f);
@@ -70,6 +88,8 @@ bool UOutpostWorldSubsystem::CaptureCampaign(AFGBuildableSpaceElevator* Elevator
         auto Row=CampaignHistory.Last()->AsObject();
         Row->SetBoolField(TEXT("nextBillPaid"),Paid); Row->SetNumberField(TEXT("nextBillCredited"),double(Offered));
         if (!Paid) return Publish(false);
+        if (!Phases->GetTargetGamePhase())
+        { Report->SetBoolField(TEXT("campaignChecksPassed"),false); return Publish(false); }
         SendTarget=GetPathNameSafe(Phases->GetTargetGamePhase()); SendStartedAt=World->GetTimeSeconds();
         NativeSendUiTransitions=0; NativeSendLastAction=World->GetTimeSeconds();
         return Publish(true);

@@ -92,6 +92,7 @@ private:
     bool CampaignEndingOpened=false;
     double SendStartedAt = 0;
     FString SendTarget;
+    FString ConfirmedSendTarget;
     bool SettingsFixtureAttempted = false;
     bool SaveFixtureRequested = false;
     bool SaveFixtureComplete = false;
