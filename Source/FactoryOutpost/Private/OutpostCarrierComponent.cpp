@@ -1,4 +1,5 @@
 #include "OutpostCarrierComponent.h"
+#include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "OutpostDeckGeometry.h"
 #include "OutpostShell.h"
 #include "OutpostMountHost.h"
@@ -123,6 +124,8 @@ void UOutpostCarrierComponent::BeginPlay()
         return;
     }
     // Native child actors and their replicated references can arrive after BeginPlay.
+    if (GetOwner()->HasAuthority())
+        if (auto* State=AOutpostWorldState::Get(this)) State->DiscoveryPending=true;
     if (Cast<AFGBuildableTradingPost>(GetOwner())) UOutpostMountHost::AttachToSite(GetOwner());
     GetWorld()->GetTimerManager().SetTimer(RefreshTimer, this, &UOutpostCarrierComponent::Refresh, .5f, true);
 }
@@ -482,6 +485,7 @@ void UOutpostCarrierComponent::RefreshBody()
 
 void UOutpostCarrierComponent::Refresh()
 {
+    TRACE_CPUPROFILER_EVENT_SCOPE(Outpost_CarrierRefresh);
     if (Removing || !GetWorld() || GetWorld()->bIsTearingDown) return;
     const auto* Building = Cast<AFGBuildable>(GetOwner());
     if (!IsValid(Building) || Building->GetIsDismantled() || Building->IsActorBeingDestroyed())
@@ -852,6 +856,7 @@ void UOutpostCampaignSite::BeginPlay()
     auto* Building=GetOwner();
     if (Building->HasAuthority())
     {
+        if (auto* State=AOutpostWorldState::Get(this)) State->DiscoveryPending=true;
         const float Now=CampaignTime(GetWorld());
         if (SavedMotionElapsed>=0.f && SavedMotionElapsed<StageDuration(Stage))
             MotionStart=Now-SavedMotionElapsed;

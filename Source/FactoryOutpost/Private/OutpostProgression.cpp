@@ -2,6 +2,8 @@
 #include "OutpostCampaignSite.h"
 #include "OutpostProvider.h"
 #include "OutpostPolicy.h"
+#include "OutpostOrderRules.h"
+#include "OutpostLayoutLibrary.h"
 #include "OutpostCampaignFoundation.h"
 #include "OutpostShell.h"
 #include "FGRecipe.h"
@@ -17,6 +19,7 @@
 #include "FGGameState.h"
 #include "EngineUtils.h"
 #include "FGInventoryComponent.h"
+#include "FGDismantleInterface.h"
 #include "FGRecipeManager.h"
 #include "FGSchematic.h"
 #include "FGSchematicManager.h"
@@ -361,7 +364,7 @@ bool AOutpostWorldState::SubmitOrder(FName OrderId, AFGCharacterPlayer* Player, 
         return false;
     }
     if (!HasAuthority() || SaveSchema != 1 || ApplyingRules || SubmittingOrder || !IsValid(Player)
-        || Player->GetWorld() != GetWorld() || !Player->GetInventory())
+        || Player->GetWorld() != GetWorld() || !IsValid(Player->GetInventory()))
     {
         Errors.Add(TEXT("A player in this world must submit the shipment."));
         return false;
@@ -395,6 +398,14 @@ bool AOutpostWorldState::SubmitOrder(FName OrderId, AFGCharacterPlayer* Player, 
     }
 
     FGuid DeliverySite;
+    AActor* DeliveryActor=nullptr;
+    const auto CarrierReady=[](AActor* Actor)
+    {
+        auto* Building=Cast<AFGBuildable>(Actor);
+        if (!IsValid(Building) || Building->IsActorBeingDestroyed() || Building->GetIsDismantled()) return false;
+        const auto* Carrier=Building->FindComponentByClass<UOutpostCarrierComponent>();
+        return IsValid(Carrier) && Carrier->IsModelReady() && !Carrier->IsBeingRemoved();
+    };
     auto* Controller=Cast<APlayerController>(Player->GetController());
     if (!Controller || UOutpostProviderLibrary::Control(this,Order->DeliverAtHub)==EOutpostControl::Disabled)
     { Errors.Add(TEXT("Shipment terminal disabled.")); return false; }
@@ -404,10 +415,9 @@ bool AOutpostWorldState::SubmitOrder(FName OrderId, AFGCharacterPlayer* Player, 
         AActor* Destination = Order->DeliverAtHub ? static_cast<AActor*>(Site.Hub.Get()) : static_cast<AActor*>(Site.Rift.Get());
         if (!Destination && Site.Foundation) Destination=Site.Foundation;
         if (!IsValid(Destination) || Destination->IsActorBeingDestroyed()) continue;
-        if (Site.Foundation && (Site.Foundation->SharedSite->IsRetired() ||
+        if (Site.Foundation && (!IsValid(Site.Foundation->SharedSite) || Site.Foundation->SharedSite->IsRetired() ||
             (!Order->DeliverAtHub && Site.Foundation->SharedSite->GetInstallationStage()<1))) continue;
-        const auto* Carrier=Destination->FindComponentByClass<UOutpostCarrierComponent>();
-        if (!Site.Foundation && (!Carrier || !Carrier->IsModelReady() || Carrier->IsBeingRemoved())) continue;
+        if (!Site.Foundation && !CarrierReady(Destination)) continue;
         const auto Frame=FTransform(FVector(0,0,135.))*Destination->GetActorTransform();
         if (AOutpostCampaignFoundation::TargetTerminal(Controller,Frame,true)!=(Order->DeliverAtHub?1:2)) continue;
         const auto Screen=Frame.TransformPosition(Order->DeliverAtHub?FVector(2181,-356,198):FVector(-3379,-592,193));
@@ -416,22 +426,12 @@ bool AOutpostWorldState::SubmitOrder(FName OrderId, AFGCharacterPlayer* Player, 
         {
             Closest = Distance;
             DeliverySite = Site.Id;
+            DeliveryActor = Destination;
         }
     }
     if (!DeliverySite.IsValid())
         Errors.Add(Order->DeliverAtHub ? TEXT("Stand near the Outpost to submit this shipment.") : TEXT("Stand near the Rift to submit this shipment."));
 
-    if (DeliverySite.IsValid() && !Order->Movements.IsEmpty())
-    {
-        const auto* Selected=Sites.FindByPredicate([&](const auto& S){return S.Id==DeliverySite;});
-        AActor* Hardware=Selected?static_cast<AActor*>(Selected->Rift.Get()):nullptr;
-        if (Selected && Selected->Foundation) Hardware=Selected->Foundation;
-        int32 Goal=CustomVisualStage;
-        for (const int32 Motion:Order->Movements) Goal=FMath::Max(Goal,Motion);
-        FString Obstruction;
-        if (Hardware && Goal>CustomVisualStage && !UOutpostLayoutLibrary::CanSettle(Hardware,Goal,Obstruction))
-            Errors.Add(TEXT("Clear the destination before paying: ")+Obstruction);
-    }
     auto* Inventory = Player->GetInventory();
     auto* Schematics = AFGSchematicManager::Get(GetWorld());
     for (const auto& Required:Order->RequiredSchematics)
@@ -464,19 +464,90 @@ bool AOutpostWorldState::SubmitOrder(FName OrderId, AFGCharacterPlayer* Player, 
                 *GetNameSafe(Cost.ItemClass.Get())));
     if (!Errors.IsEmpty()) return false;
 
-    for (const auto& Cost : Order->Cost) Inventory->Remove(Cost.ItemClass, Cost.Amount);
-    CompletedOrders.Add(OrderId);
-    for (const auto& Reward : Rewards) Schematics->GiveAccessToSchematic(Reward, Player);
-    for (int32 Movement:Order->Movements) CustomVisualStage=FMath::Max(CustomVisualStage,Movement);
-    if (Recipes && !NewRecipes.IsEmpty()) Recipes->AddAvailableRecipes(NewRecipes);
-    auto* Site=Sites.FindByPredicate([&](const auto& S){return S.Id==DeliverySite;});
-    if (Site && IsValid(Site->Foundation))
+    // A HUB and its standalone Rift have separate site IDs. Never charge
+    // against one site and give the movement to the next actor to stream in.
+    const int32 Terminal=Sites.IndexOfByPredicate([&](const auto& S){ return S.Id==DeliverySite; });
+    if (Terminal==INDEX_NONE) { Errors.Add(TEXT("Delivery terminal unavailable.")); return false; }
+    FGuid MotionId;
+    AActor* Hardware=nullptr;
+    int32 Goal=CustomVisualStage;
+    if (!Order->Movements.IsEmpty())
     {
-        if (!Order->Movements.IsEmpty())
-            Site->Foundation->SharedSite->SetInstallationStage(CustomVisualStage,GetWorld()->GetTimeSeconds());
+        const bool Combined=Sites[Terminal].Foundation!=nullptr;
+        const int32 Index=OutpostOrders::MotionSite(Terminal,Combined,Order->DeliverAtHub,Sites.Num(),
+            [&](int32 I){ return Sites[I].Rift!=nullptr || Sites[I].RiftIdentity.IsBound(); });
+        if (Index<0)
+        {
+            Errors.Add(Index==OutpostOrders::Ambiguous ? TEXT("More than one Rift is bound to this world.") :
+                TEXT("Build the Rift before delivering this movement order."));
+            return false;
+        }
+        const auto& Site=Sites[Index];
+        MotionId=Site.Id;
+        Hardware=Combined?static_cast<AActor*>(Site.Foundation.Get()):static_cast<AActor*>(Site.Rift.Get());
+        if (!IsValid(Hardware) || Hardware->IsActorBeingDestroyed() ||
+            (!Combined && (!CarrierReady(Hardware) || !Site.Visual.Serial)))
+        {
+            Errors.Add(TEXT("Wait for the Rift to be loaded and ready before paying."));
+            return false;
+        }
+        for (int32 Motion:Order->Movements) Goal=FMath::Max(Goal,Motion);
+        const int32 Pose=Combined?Goal:RiftTarget(Goal,Site.Visual.ToStage);
+        FString Obstruction;
+        if (!UOutpostLayoutLibrary::CanSettle(Hardware,Pose,Obstruction))
+        {
+            Errors.Add(TEXT("Clear the destination before paying: ")+Obstruction);
+            return false;
+        }
     }
-    else if (Site && Site->Rift) Site->Visual.RequestedMovements.Append(Order->Movements);
-    else PendingRiftMovements.Append(Order->Movements);
+
+    // Inventory callbacks may run synchronously. Reacquire the site by ID
+    // after debiting, before the first irreversible grant or notification.
+    TArray<FInventoryStack> Removed;
+    const FVector RefundLocation=Player->GetActorLocation();
+    const auto Current=[&](){return IsValid(Player) && IsValid(Inventory) && Player->GetInventory()==Inventory;};
+    const bool Paid=OutpostOrders::Debit<FInventoryStack>(*Inventory,Order->Cost,Removed,Current);
+    auto* Site=MotionId.IsValid()?Sites.FindByPredicate([&](const auto& S){return S.Id==MotionId;}):nullptr;
+    const bool Ready=!Hardware || (Site && IsValid(Hardware) && !Hardware->IsActorBeingDestroyed() &&
+        ((Site->Foundation.Get()==Hardware && IsValid(Site->Foundation->SharedSite) && !Site->Foundation->SharedSite->IsRetired()) ||
+         (Site->Rift.Get()==Hardware && Site->Visual.Serial && CarrierReady(Hardware))));
+    const bool TerminalReady=IsValid(DeliveryActor) && !DeliveryActor->IsActorBeingDestroyed() &&
+        Sites.ContainsByPredicate([&](const auto& S)
+        {
+            if (S.Id!=DeliverySite) return false;
+            if (S.Foundation) return S.Foundation.Get()==DeliveryActor && IsValid(S.Foundation->SharedSite) &&
+                !S.Foundation->SharedSite->IsRetired();
+            return CarrierReady(DeliveryActor) &&
+                (Order->DeliverAtHub?S.Hub.Get()==DeliveryActor:S.Rift.Get()==DeliveryActor);
+        });
+    const bool RewardsReady=(NewRecipes.IsEmpty() || IsValid(Recipes)) &&
+        (Rewards.IsEmpty() || (IsValid(Schematics) && Algo::AllOf(Rewards,[&](const auto& Reward)
+        { return Schematics->IsSchematicPurchased(Reward) || Schematics->CanGiveAccessToSchematic(Reward); })));
+    if (!Paid || !Ready || !TerminalReady || !RewardsReady || !SupportsWorldPlan())
+    {
+        TArray<FInventoryStack> Overflow;
+        OutpostOrders::Refund(Removed,Overflow,[&](const FInventoryStack& Stack)
+        {
+            return Current() && !Inventory->IsLocked()?Inventory->AddStack(Stack,true):0;
+        });
+        if (!Overflow.IsEmpty())
+            FDismantleHelpers::DropRefundOnGroundNoActor(GetWorld(),RefundLocation,nullptr,Overflow,IsValid(Player)?Player:nullptr);
+        Errors.Add(Overflow.IsEmpty()?TEXT("Shipment cancelled. Check the inventory, installation and reward prerequisites."):
+            TEXT("Shipment cancelled. Check the refund crate near the delivery point."));
+        return false;
+    }
+
+    CompletedOrders.Add(OrderId);
+    CustomVisualStage=Goal;
+    if (Site && Site->Foundation)
+        Site->Foundation->SharedSite->SetInstallationStage(Goal,GetWorld()->GetTimeSeconds());
+    else if (Site)
+        Site->Visual.RequestedMovements.Append(Order->Movements);
+    for (const auto& Reward : Rewards)
+    {
+        if (!Schematics->IsSchematicPurchased(Reward)) Schematics->GiveAccessToSchematic(Reward, Player);
+    }
+    if (Recipes && !NewRecipes.IsEmpty()) Recipes->AddAvailableRecipes(NewRecipes);
     ForceNetUpdate();
     OnOrderCommitted.Broadcast(OrderId, DeliverySite);
     if (auto* Plan=GetWorld()->GetSubsystem<UOutpostPlan>())

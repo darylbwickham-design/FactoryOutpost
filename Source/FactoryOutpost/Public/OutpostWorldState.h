@@ -171,6 +171,13 @@ protected:
     virtual void Init() override;
 private:
     friend class UOutpostProviderRegistry;
+    friend class UOutpostCarrierComponent;
+    friend class UOutpostCampaignSite;
+    // BeginPlay (including adoption and streaming) requests discovery on
+    // the next normal refresh. Keep a slow reconciliation for missed signals.
+    bool DiscoveryPending=true;
+    double NextDiscovery=0.;
+    bool DiscoveryDue();
     bool ActivateProvider(FString& Error);
     bool BindProvider(FString& Error);
     void RefuseBinding(const FString& Error);
@@ -180,6 +187,7 @@ private:
     UPROPERTY(ReplicatedUsing=RulesReplicated, SaveGame) FString ProfileFingerprint;
     UPROPERTY(ReplicatedUsing=RulesReplicated, SaveGame) FOutpostPlanStamp BoundPlan;
     void Refresh();
+    int32 RiftTarget(int32 CustomStage,int32 FallbackStage) const;
     FOutpostSiteState& FindOrCreateCarrierSite(AFGBuildableTradingPost* Hub, AFGBuildableSpaceElevator* Rift);
     void ReconcileSiteActors(FOutpostSiteState& Site);
     void RefreshCombinedSites();

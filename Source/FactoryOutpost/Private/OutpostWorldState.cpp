@@ -16,6 +16,7 @@
 #include "FGGamePhaseManager.h"
 #include "FGGamePhase.h"
 #include "EngineUtils.h"
+#include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "Net/UnrealNetwork.h"
 #include "TimerManager.h"
 #include "GameFramework/GameStateBase.h"
@@ -437,6 +438,17 @@ const UOutpostProfile* AOutpostWorldState::GetBuildingProfile() const
     return SaveSchema == 1 ? EffectiveBuildingProfile.Get() : nullptr;
 }
 
+// Both placed and adopted carriers are attached to one of the two native classes.
+// Include newly loaded carriers even before the next site reconciliation.
+template<class Visitor>
+static void VisitOutpostCarriers(UWorld* World,Visitor Visit)
+{
+    for (TActorIterator<AFGBuildableTradingPost> It(World); It; ++It)
+        if (auto* Carrier=It->FindComponentByClass<UOutpostCarrierComponent>()) Visit(Carrier);
+    for (TActorIterator<AFGBuildableSpaceElevator> It(World); It; ++It)
+        if (auto* Carrier=It->FindComponentByClass<UOutpostCarrierComponent>()) Visit(Carrier);
+}
+
 bool AOutpostWorldState::ApplyBuildingProfile(FName ProfileId, TArray<FString>& Errors)
 {
     const auto* Entry = Profiles.Find(ProfileId);
@@ -462,7 +474,7 @@ bool AOutpostWorldState::SetBuildingRules(const UOutpostProfile* Profile, FName 
         return false;
     }
     Errors.Reset();
-    if (!HasAuthority() || SaveSchema != 1 || ApplyingRules)
+    if (!HasAuthority() || SaveSchema != 1 || ApplyingRules || SubmittingOrder)
     { Errors.Add(TEXT("World settings cannot be changed in the current state.")); return false; }
     if (!Profile->Validate(Errors) || !ValidateConstructionBills(*Profile,Errors)) return false;
     if (!Profile->IsFeatureEnabled(EOutpostFeature::ManualDelivery)
@@ -488,13 +500,12 @@ bool AOutpostWorldState::SetBuildingRules(const UOutpostProfile* Profile, FName 
             if ((Socket.Identity.IsBound() && !IsValid(Socket.Occupant) && !Profile->IsPadEnabled(Socket.SocketId)) ||
                 (IsValid(Socket.Occupant) && !Profile->AcceptsPadOccupant(Socket.SocketId,Socket.Occupant)))
                 Errors.Add(FString::Printf(TEXT("Remove the occupant from %s before changing its pad rules."),*Socket.SocketId.ToString()));
-    for (TActorIterator<AActor> It(GetWorld()); It; ++It)
-        if (auto* Carrier = It->FindComponentByClass<UOutpostCarrierComponent>())
-        {
-            TArray<FString> BuildingErrors;
-            Carrier->CanApplyProfile(Profile, BuildingErrors);
-            Errors.Append(BuildingErrors);
-        }
+    VisitOutpostCarriers(GetWorld(),[&](UOutpostCarrierComponent* Carrier)
+    {
+        TArray<FString> BuildingErrors;
+        Carrier->CanApplyProfile(Profile, BuildingErrors);
+        Errors.Append(BuildingErrors);
+    });
     if (!Errors.IsEmpty()) return false;
     if (bPreview) return true;
     TGuardValue<bool> Guard(ApplyingRules, true);
@@ -510,9 +521,7 @@ void AOutpostWorldState::StoreBuildingSelection(const FOutpostProfileSelection& 
     BuildingSelection = Selection;
     EffectiveBuildingProfile = BuildingSelection.Materialize(this);
     UpdateConstructionBills();
-    for (TActorIterator<AActor> It(GetWorld()); It; ++It)
-        if (auto* Carrier = It->FindComponentByClass<UOutpostCarrierComponent>())
-            Carrier->RefreshFromSettings();
+    VisitOutpostCarriers(GetWorld(),[](UOutpostCarrierComponent* Carrier){ Carrier->RefreshFromSettings(); });
 }
 
 void AOutpostWorldState::NotifySettingsCommitted()
@@ -536,10 +545,7 @@ void AOutpostWorldState::RulesReplicated()
     { RefuseBinding(TEXT("Outpost server rules changed to an incompatible profile.")); return; }
     EffectiveBuildingProfile = BuildingSelection.Materialize(this);
     UpdateConstructionBills();
-    for (TActorIterator<AFGBuildableTradingPost> It(GetWorld()); It; ++It)
-        if (auto* Carrier=It->FindComponentByClass<UOutpostCarrierComponent>()) Carrier->RefreshFromSettings();
-    for (TActorIterator<AFGBuildableSpaceElevator> It(GetWorld()); It; ++It)
-        if (auto* Carrier = It->FindComponentByClass<UOutpostCarrierComponent>()) Carrier->RefreshFromSettings();
+    VisitOutpostCarriers(GetWorld(),[](UOutpostCarrierComponent* Carrier){ Carrier->RefreshFromSettings(); });
     UpdateSchematicTiers();
     UpdateNativeBills();
     Registry->Publish();
@@ -641,8 +647,28 @@ void AOutpostWorldState::ReconcileRift(UOutpostCarrierComponent& Carrier)
     Carrier.Shell->Sync(*Rift,V.Settlement);
 }
 
+int32 AOutpostWorldState::RiftTarget(int32 CustomStage,int32 FallbackStage) const
+{
+    if (UOutpostProviderLibrary::Control(this,false)!=EOutpostControl::Native)
+        return FMath::Max(1,CustomStage);
+    auto* Phases=AFGGamePhaseManager::Get(GetWorld());
+    if (Phases && Phases->GetGameIsCompleted()) return 8;
+    const int32 Native=Phases?OutpostNativeVisualStage(Phases->GetCurrentGamePhase()):INDEX_NONE;
+    return FMath::Max(CustomStage,Native==INDEX_NONE?FMath::Max(1,FallbackStage):Native);
+}
+
+bool AOutpostWorldState::DiscoveryDue()
+{
+    const double Now=GetWorld()->GetTimeSeconds();
+    if (!DiscoveryPending && Now<NextDiscovery) return false;
+    DiscoveryPending=false;
+    NextDiscovery=Now+10.;
+    return true;
+}
+
 void AOutpostWorldState::Refresh()
 {
+    TRACE_CPUPROFILER_EVENT_SCOPE(Outpost_WorldRefresh);
     if (SaveSchema != 1 || !SupportsWorldPlan()) return;
     AdoptedBuildings.RemoveAll([](const auto& Building){return !IsValid(Building) || Building->GetIsDismantled();});
     RestoreAdoptedBuildings();
@@ -691,8 +717,12 @@ void AOutpostWorldState::Refresh()
         if (Carrier && !Carrier->IsBeingRemoved() && !Building->GetIsDismantled())
             FindOrCreateCarrierSite(Cast<AFGBuildableTradingPost>(Building),Cast<AFGBuildableSpaceElevator>(Building));
     };
-    for (TActorIterator<AFGBuildableTradingPost> It(GetWorld()); It; ++It) Visit(*It);
-    for (TActorIterator<AFGBuildableSpaceElevator> It(GetWorld()); It; ++It) Visit(*It);
+    if (DiscoveryDue())
+    {
+        TRACE_CPUPROFILER_EVENT_SCOPE(Outpost_CarrierDiscovery);
+        for (TActorIterator<AFGBuildableTradingPost> It(GetWorld()); It; ++It) Visit(*It);
+        for (TActorIterator<AFGBuildableSpaceElevator> It(GetWorld()); It; ++It) Visit(*It);
+    }
     for (auto& Site : Sites)
     {
         if (Site.RiftIdentity.IsBound() && !IsValid(Site.Rift)) continue;
@@ -704,11 +734,7 @@ void AOutpostWorldState::Refresh()
         int32 Desired=0;
         if (IsValid(Site.Rift))
         {
-            auto* Phases=AFGGamePhaseManager::Get(GetWorld());
-            const int32 NativeStage=Phases?OutpostNativeVisualStage(Phases->GetCurrentGamePhase()):INDEX_NONE;
-            Desired=Phases&&Phases->GetGameIsCompleted()?8:NativeStage==INDEX_NONE?FMath::Max(1,Visual.ToStage):NativeStage;
-            if (UOutpostProviderLibrary::Control(this,false)!=EOutpostControl::Native) Desired=1;
-            Desired=FMath::Max(Desired,CustomVisualStage);
+            Desired=RiftTarget(CustomVisualStage,Visual.ToStage);
             Visual.RequestedMovements.Append(MoveTemp(PendingRiftMovements));
             PendingRiftMovements.Reset();
             if (!MotionFinished && (Visual.PlayingRequestedMovement ||
@@ -757,9 +783,11 @@ void AOutpostWorldState::RefreshCombinedSites()
 {
     if (!HasAuthority() || SaveSchema != 1 || !GetWorld() || !SupportsWorldPlan()) return;
     for (auto& Site : Sites) ReconcileSiteActors(Site);
+    if (!DiscoveryDue()) return;
+    TRACE_CPUPROFILER_EVENT_SCOPE(Outpost_CombinedDiscovery);
     for (TActorIterator<AOutpostCampaignFoundation> It(GetWorld()); It; ++It)
     {
-        if (It->GetIsDismantled() || It->SharedSite->IsRetired() || MountSiteFor(*It).IsValid()) continue;
+        if (It->GetIsDismantled() || !IsValid(It->SharedSite) || It->SharedSite->IsRetired() || MountSiteFor(*It).IsValid()) continue;
         auto& Site = Sites.AddDefaulted_GetRef();
         Site.Id = FGuid::NewGuid();
         Site.Foundation = *It;
