@@ -76,8 +76,15 @@ bool LoadSettings(UOutpostProfileAsset& Asset,FString& Error)
     const FString Path=Plugin->GetContentDir()/TEXT("Outpost/Profiles")/(Asset.ProfileId.ToString()+TEXT(".json"));
     FString Json;
     const int64 Size=IFileManager::Get().FileSize(*Path);
-    if (Size<1 || Size>65536 || !FFileHelper::LoadFileToString(Json,*Path))
-    { Error=TEXT("Missing or oversized Outpost settings file ")+Path; return false; }
+    if (Size<0)
+    {
+        Error=TEXT("Outpost settings file not mounted. Check the plugin content path and the pak's matching .utoc and .ucas files: ")+Path;
+        return false;
+    }
+    if (Size<1 || Size>65536)
+    { Error=TEXT("Outpost settings file must contain 1 to 65536 bytes: ")+Path; return false; }
+    if (!FFileHelper::LoadFileToString(Json,*Path))
+    { Error=TEXT("Could not read mounted Outpost settings file ")+Path; return false; }
     return ParseSettings(Json,Asset,Error);
 }
 }
