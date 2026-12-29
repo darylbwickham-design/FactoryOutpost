@@ -1,6 +1,7 @@
 #pragma once
 #include "Creature/Enemy/FGCrabHatcher.h"
 #include "OutpostSiteFootprint.h"
+#include "ProfilingDebugging/CpuProfilerTrace.h"
 
 namespace OutpostWildlife
 {
@@ -19,12 +20,39 @@ namespace OutpostWildlife
   }
   return false;
  }
+ // Take a fresh snapshot per sweep. Dismantling the last deck still needs
+ // an empty sweep to restore surviving hatchers to their original state.
+ inline TArray<FTransform,TInlineAllocator<2>> DeckFrames(UWorld* World)
+ {
+  TArray<FTransform,TInlineAllocator<2>> Frames;
+  for(TActorIterator<AFGBuildableTradingPost> Hub(World);Hub;++Hub)
+  {
+   const auto* Carrier=Hub->FindComponentByClass<UOutpostCarrierComponent>();
+   if(Carrier && !Carrier->IsBeingRemoved() && !Hub->GetIsDismantled())
+    Frames.Add(Carrier->GetDeckFrame());
+  }
+  for(TActorIterator<AOutpostCampaignFoundation> Site(World);Site;++Site)
+  {
+   if(!IsValid(Site->SharedSite) || !IsValid(Site->DeckFrame) ||
+      Site->SharedSite->IsRetired() || Site->IsActorBeingDestroyed()) continue;
+   Frames.Add(Site->DeckFrame->GetComponentTransform());
+  }
+  return Frames;
+ }
+ inline bool UnderAnyDeck(const AFGCrabHatcher& H,TConstArrayView<FTransform> Frames)
+ {
+  if(H.mCurrentHealth<=0.f)return false;
+  const FVector Location=H.GetActorLocation();
+  for(const auto& Frame:Frames)
+   if(UnderDeck(Frame.InverseTransformPosition(Location)))return true;
+  return false;
+ }
  struct FState{bool Hidden,Collision,Tick;};
  inline TMap<TWeakObjectPtr<AFGCrabHatcher>,FState> Covered;
- inline void Update(AFGCrabHatcher* H){
+ inline void Update(AFGCrabHatcher* H,TConstArrayView<FTransform> Frames){
   if(!IsValid(H)||!H->HasAuthority())return;
   const TWeakObjectPtr<AFGCrabHatcher> Key(H);
-  if(AOutpostCampaignFoundation::IsCoveredHatcher(H)){
+  if(UnderAnyDeck(*H,Frames)){
    if(!Covered.Contains(Key)){
     Covered.Add(Key,FState{H->IsHidden(),H->GetActorEnableCollision(),H->IsActorTickEnabled()});
     H->FlushNetDormancy();
@@ -48,7 +76,9 @@ namespace OutpostWildlife
  }
  inline void Refresh(UWorld* World){
   if(!World||World->GetNetMode()==NM_Client)return;
+  TRACE_CPUPROFILER_EVENT_SCOPE(Outpost_HatcherRefresh);
   for(auto It=Covered.CreateIterator();It;++It)if(!It.Key().IsValid())It.RemoveCurrent();
-  for(TActorIterator<AFGCrabHatcher> It(World);It;++It)Update(*It);
+  const auto Frames=DeckFrames(World);
+  for(TActorIterator<AFGCrabHatcher> It(World);It;++It)Update(*It,Frames);
  }
 }

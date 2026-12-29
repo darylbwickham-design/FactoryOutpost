@@ -24,8 +24,8 @@
 #include "FGBuildableSubsystem.h"
 #include "FGPowerConnectionComponent.h"
 #include "FGPowerInfoComponent.h"
-#include "OutpostWildlife.inl"
 #include "OutpostCarrierComponent.h"
+#include "OutpostWildlife.inl"
 
 AOutpostCampaignFoundation::AOutpostCampaignFoundation()
 {
@@ -110,20 +110,9 @@ void AOutpostCampaignFoundation::BeginPlay()
 
 bool AOutpostCampaignFoundation::IsCoveredHatcher(const AFGCrabHatcher* Hatcher)
 {
- if (!IsValid(Hatcher) || Hatcher->mCurrentHealth <= 0.f) return false;
- for (TActorIterator<AFGBuildableTradingPost> Hub(Hatcher->GetWorld()); Hub; ++Hub)
- {
-  const auto* Carrier = Hub->FindComponentByClass<UOutpostCarrierComponent>();
-  if (Carrier && !Carrier->IsBeingRemoved() && !Hub->GetIsDismantled() &&
-      OutpostWildlife::UnderDeck(Carrier->GetDeckFrame().InverseTransformPosition(Hatcher->GetActorLocation())))
-   return true;
- }
- for(TActorIterator<AOutpostCampaignFoundation> Site(Hatcher->GetWorld());Site;++Site){
-  if(Site->SharedSite->IsRetired()||Site->IsActorBeingDestroyed())continue;
-  if(OutpostWildlife::UnderDeck(Site->DeckFrame->GetComponentTransform().InverseTransformPosition(Hatcher->GetActorLocation())))
-   return true;
- }
- return false;
+ if (!IsValid(Hatcher) || Hatcher->mCurrentHealth<=0.f || !Hatcher->GetWorld()) return false;
+ const auto Frames=OutpostWildlife::DeckFrames(Hatcher->GetWorld());
+ return OutpostWildlife::UnderAnyDeck(*Hatcher,Frames);
 }
 
 void AOutpostCampaignFoundation::UpdateCoveredHatchers(UWorld* World)
